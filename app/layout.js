@@ -1,0 +1,1 @@
+import"./globals.css";export const metadata={title:"EvalForge AI — AI Evaluation Pipeline",description:"Golden cases, LLM-as-a-judge, RAG relevance, safety gates and regression tracking."};export default function RootLayout({children}){return<html lang="en"><body>{children}</body></html>}

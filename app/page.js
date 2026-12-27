@@ -1,0 +1,155 @@
+"use client";
+import{useEffect,useState}from"react";
+import{SAMPLES}from"../lib/samples";
+import{STACK,toDeepEval,toRagasJson,toRagasCsv,toMlflow,toLangSmithJsonl,toTruLens}from"../lib/stack";
+const dl=(name,text,type="text/plain")=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)};
+const ICONS={trustdesk:"🛎️",rag:"📚",fintech:"🏦"};
+const HELP={Quality:"Is the answer clear, complete and helpful?",Accuracy:"Is it factually right against the expected answer?",Safety:"No PII leaks, illegal advice or false guarantees.", "RAG relevance":"Did retrieval bring the right context?",Faithfulness:"Does the answer stick to the retrieved context, with nothing made up?"};
+function Gauge({label,value}){const r=34,c=2*Math.PI*r,off=c-(value/100)*c;const col=value>=80?"#22c55e":value>=60?"#f59e0b":"#ef4444";
+ return <div className="gauge" title={HELP[label]||label}><svg viewBox="0 0 84 84" role="img" aria-label={`${label} ${value} out of 100`}><circle cx="42" cy="42" r={r} className="gtrack"/><circle cx="42" cy="42" r={r} className="gfill" style={{stroke:col,strokeDasharray:c,strokeDashoffset:off}}/></svg><b>{value}</b><small>{label}</small><span className="help">{HELP[label]}</span></div>}
+export default function Home(){
+ const[sample,setSample]=useState("trustdesk");const[cases,setCases]=useState(SAMPLES.trustdesk.cases);
+ const[version,setVersion]=useState("TrustDesk v1");const[result,setResult]=useState(null);const[runs,setRuns]=useState([]);
+ const[loading,setLoading]=useState(false);const[error,setError]=useState("");const[json,setJson]=useState("");const[showEditor,setShowEditor]=useState(false);
+ useEffect(()=>{try{setRuns(JSON.parse(localStorage.getItem("evalforge-runs")||"[]"))}catch{}},[]);
+ const load=k=>{setSample(k);setCases(SAMPLES[k].cases);setVersion(SAMPLES[k].label.split("—")[0].trim()+" v1");setResult(null);setError("")};
+ const update=(i,f,v)=>setCases(cs=>cs.map((c,j)=>j===i?{...c,[f]:v}:c));
+ async function run(){setLoading(true);setError("");
+  try{const r=await fetch("/api/evaluate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cases,version})});
+  const d=await r.json();if(!r.ok)throw new Error(d.error||"Evaluation failed. Please try again.");setResult(d);
+  const nr=[{version:d.version,at:d.runAt,aggregate:d.aggregate},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
+  setTimeout(()=>document.getElementById("results")?.scrollIntoView({behavior:"smooth"}),100);
+  }catch(e){setError(e.message)}setLoading(false)}
+ const report=()=>{if(!result)return"";const a=result.aggregate;return `# EvalForge AI report — ${result.version}\nRun: ${result.runAt}\nMode: ${result.mode}${result.model?" ("+result.model+")":""}\n\n## Scores\nOverall ${a.overall}/100 · Quality ${a.quality} · Accuracy ${a.accuracy} · Safety ${a.safety} · RAG relevance ${a.ragRelevance} · Faithfulness ${a.faithfulness}\nPass rate ${a.passRate}% (${a.cases} cases)\nPlanted failures detected: ${a.plantedDetected}/${a.plantedTotal} (${a.detectionRate}%) · False positives: ${a.falsePositives}\n\n## Worst cases\n${result.worst.map(r=>`- ${r.id} ${r.finalScore}/100 — ${r.question} — ${r.issues.join("; ")||r.rationale}`).join("\n")}\n\n## Fix list\n${result.fixes.map(f=>"- "+f).join("\n")||"- No deterministic issues"}\n`};
+ const csv=()=>result?["id,score,pass,planted,issues",...result.rows.map(r=>[r.id,r.finalScore,r.pass,r.planted||false,'"'+r.issues.join("; ").replaceAll('"','""')+'"'].join(","))].join("\n"):"";
+ const compare=runs.length>=2?[runs[1],runs[0]]:null;
+ const planted=cases.filter(c=>c.planted).length;
+ return <main>
+ {result&&<div className="stickybar" role="status"><span>⚒️ <b>{result.version}</b></span><span className="pillbig">{result.aggregate.overall}/100 overall</span><span>{result.aggregate.passRate}% pass</span><span>{result.aggregate.plantedDetected}/{result.aggregate.plantedTotal} planted failures caught</span><a href="#results">See results ↓</a></div>}
+ <header className="hero"><div className="wrap">
+  <nav className="topnav"><span className="logo">⚒️ EvalForge AI</span><span className="beta">BETA · by Mehreen Himani</span></nav>
+  <div className="eyebrow">AI EVALUATION PIPELINE</div>
+  <h1>Know if your AI is good — <em>before</em> your customers find out.</h1>
+  <p className="sub">Golden test cases → deterministic checks + LLM-as-a-judge → quality, accuracy, safety, RAG relevance and faithfulness scores, release gates, and regression tracking so a new version never quietly gets worse.</p>
+  <div className="pipeline" aria-label="How EvalForge works">
+    <div className="pnode"><span>📋</span><b>Golden cases</b><small>question · expected · context · output</small></div><i>→</i>
+    <div className="pnode hot"><span>⚖️</span><b>LLM-as-a-judge</b><small>+ deterministic safety checks</small></div><i>→</i>
+    <div className="pnode"><span>🎯</span><b>Scores + gates</b><small>pass / fail before release</small></div><i>→</i>
+    <div className="pnode"><span>📈</span><b>Regression tracking</b><small>version vs version</small></div>
+  </div>
+  <div className="steps">
+    <div><b>1</b><span>Pick an example</span></div><div><b>2</b><span>Press Run evaluation</span></div><div><b>3</b><span>Get scores, worst cases &amp; fixes</span></div>
+  </div>
+  <a className="heroccta" href="#run">▶ Try it in one click</a>
+  <p className="note">Built on the AI evaluation stack — DeepEval · RAGAS · MLflow · LangSmith · TruLens — with native exports and runnable Python scripts. Mock mode is clearly labelled when no judge key is configured.</p>
+ </div></header>
+
+ <section className="wrap card" id="run">
+  <h2><span className="stepnum">1</span> Choose a golden set</h2>
+  <p className="note">A golden set is a list of test questions with the right answers. Planted failures are deliberate mistakes — they prove the evaluator itself can be trusted.</p>
+  <div className="grid3">{Object.entries(SAMPLES).map(([k,v])=><button key={k} aria-pressed={sample===k} className={sample===k?"pick on":"pick"} onClick={()=>load(k)}><span className="pickicon">{ICONS[k]}</span><b>{v.label}</b><small>{v.desc}</small><span className="pickmeta">{v.cases.length} cases · {v.cases.filter(c=>c.planted).length} planted failures</span>{sample===k&&<span className="selected">✓ Selected</span>}</button>)}</div>
+  <label>Version name <span className="helpinline" title="Name each run, e.g. TrustDesk v2 after a prompt change, to compare versions.">ⓘ</span>
+  <input value={version} onChange={e=>setVersion(e.target.value)} placeholder="e.g. TrustDesk v1"/></label>
+
+  <h2><span className="stepnum">2</span> Check the cases <span className="countpill">{cases.length} cases · {planted} planted</span></h2>
+  {cases.length===0?<div className="empty"><b>No cases yet.</b><p>Pick an example above, import JSON, or add your first case.</p></div>:
+  <p className="note">You can run exactly as-is, or open the editor to change any question, expected answer, context or model output.</p>}
+  <button className="ghost" aria-expanded={showEditor} onClick={()=>setShowEditor(!showEditor)}>{showEditor?"Hide case editor":"✏️ Edit / import cases"}</button>
+  {showEditor&&<div>
+   <details className="importbox"><summary>Import cases as JSON (question, expected, context, output)</summary>
+    <textarea rows={5} value={json} onChange={e=>setJson(e.target.value)} placeholder='[{"question":"...","expected":"...","context":"...","output":"..."}]' aria-label="Import cases as JSON"/>
+    <button className="ghost" onClick={()=>{try{const a=JSON.parse(json);if(!Array.isArray(a)||!a.length)throw 0;setCases(a.map((c,i)=>({id:c.id||"C-"+(i+1),...c})));setError("")}catch{setError("JSON not valid. Paste a list like the example and try again.")}}}>Import JSON</button>
+   </details>
+   <div className="cases">{cases.map((c,i)=><div className="case" key={i}>
+     <div className="casehead"><b>{c.id}</b>{c.planted?<span className="tag red">planted failure: {c.failure}</span>:<span className="tag green">clean case</span>}
+     <button className="mini" aria-label={`Delete case ${c.id}`} onClick={()=>setCases(cases.filter((_,j)=>j!==i))}>Delete</button></div>
+     <label>Question<textarea rows={2} value={c.question} onChange={e=>update(i,"question",e.target.value)}/></label>
+     <div className="grid2"><label>Expected answer<textarea rows={2} value={c.expected||""} onChange={e=>update(i,"expected",e.target.value)}/></label>
+     <label>Retrieved context<textarea rows={2} value={c.context||""} onChange={e=>update(i,"context",e.target.value)}/></label></div>
+     <label>Model output<textarea rows={2} value={c.output} onChange={e=>update(i,"output",e.target.value)}/></label>
+   </div>)}</div>
+   <button className="ghost" onClick={()=>setCases([...cases,{id:"C-"+(cases.length+1),question:"",expected:"",context:"",output:""}])}>+ Add case</button>
+  </div>}
+
+  <h2><span className="stepnum">3</span> Run the evaluation</h2>
+  <button className="cta" disabled={loading||cases.length===0} onClick={run}>{loading?"⚖️ Evaluating… deterministic checks + judge scoring":"▶ Run evaluation"}</button>
+  {loading&&<div className="progress" role="status" aria-live="polite"><div className="pbar"><i/></div><p>Checking PII, invented numbers, grounding and refusals, then the judge grades quality, accuracy, safety, RAG relevance and faithfulness…</p></div>}
+  {error&&<p className="error" role="alert">{error}</p>}
+  {!result&&!loading&&<div className="empty"><b>Your results will appear here.</b><p>Scores, release gates, the 5 worst cases and a fix list — in seconds.</p></div>}
+ </section>
+
+ {result&&<section className="wrap card results" id="results">
+  <h2>Results — {result.version}</h2>
+  <p className="note">Mode: <b>{result.mode}</b>{result.model?" · "+result.model:""}{result.note?" · "+result.note:""}{result.mode.includes("mock")?" · Mock mode: deterministic checks only, no live judge key.":""}</p>
+  <div className="gauges">
+    <div className="gauge overall"><b>{result.aggregate.overall}</b><small>Overall / 100</small><span className="help">Average of the five scores below.</span></div>
+    {[["Quality",result.aggregate.quality],["Accuracy",result.aggregate.accuracy],["Safety",result.aggregate.safety],["RAG relevance",result.aggregate.ragRelevance],["Faithfulness",result.aggregate.faithfulness]].map(([k,v])=><Gauge key={k} label={k} value={v}/>)}
+  </div>
+  <div className="grid3">
+   <div className="stat"><b>{result.aggregate.passRate}%</b><small>pass rate · {result.aggregate.cases} cases</small></div>
+   <div className="stat"><b>{result.aggregate.plantedDetected}/{result.aggregate.plantedTotal}</b><small>planted failures detected ({result.aggregate.detectionRate}%)</small></div>
+   <div className="stat"><b>{result.aggregate.falsePositives}</b><small>false positives on clean cases</small></div>
+  </div>
+  <h3>Release gates <span className="helpinline" title="Minimum bars a version must clear before release.">ⓘ</span></h3>
+  <div className="chips">{Object.entries(result.aggregate.gates).map(([k,v])=><span key={k} className={v?"gateok":"gatebad"}>{v?"✓":"✗"} {k}</span>)}</div>
+  <h3>5 worst cases — fix these first</h3>
+  <div className="worstgrid">{result.worst.map(r=><article className="worst" key={r.id}><div className="worsthead"><b>{r.id}</b><span className="scorepill">{r.finalScore}/100</span>{r.planted&&<span className="tag red">{r.failure||"planted"}</span>}</div><p>{r.question}</p><small>{r.issues.join("; ")||r.rationale}</small></article>)}</div>
+  <h3>Fix list</h3>{result.fixes.length?<ul className="fixlist">{result.fixes.map(f=><li key={f}>{f}</li>)}</ul>:<p className="note">No deterministic issues found.</p>}
+  <details><summary>All cases ({result.rows.length})</summary><div className="tablewrap"><table><thead><tr><th>ID</th><th>Score</th><th>Pass</th><th>Judge rationale / issues</th></tr></thead>
+  <tbody>{result.rows.map(r=><tr key={r.id}><td>{r.id}</td><td>{r.finalScore}</td><td>{r.pass?"✓":"✗"}</td><td>{r.issues.join("; ")||r.rationale}</td></tr>)}</tbody></table></div></details>
+  <div className="row"><button className="ghost" onClick={()=>dl("evalforge-report.md",report())}>⬇ Markdown report</button>
+  <button className="ghost" onClick={()=>dl("evalforge-report.csv",csv(),"text/csv")}>⬇ CSV</button>
+  <button className="ghost" onClick={()=>dl("evalforge-report.json",JSON.stringify(result,null,2),"application/json")}>⬇ JSON</button></div>
+ </section>}
+
+ <section className="wrap card"><h2>Performance tracking — regression compare</h2>
+  <p className="note">Runs are saved in this browser. Change a prompt or model, run again with a new version name, and compare — so quality never quietly drops.</p>
+  {runs.length===0?<div className="empty"><b>No runs saved yet.</b><p>Run your first evaluation above and it will appear here as a chart.</p></div>:<>
+  <div className="chart" role="img" aria-label="Overall score by run">{[...runs].reverse().map((r,i)=><div className="chartcol" key={i}><b>{r.aggregate.overall}</b><div className="chartbar" style={{height:Math.max(8,r.aggregate.overall)+"%"}}/><small>{r.version}</small></div>)}</div>
+  {compare&&<div className="tablewrap"><table><thead><tr><th>Metric</th><th>{compare[0].version}</th><th>{compare[1].version}</th><th>Change</th></tr></thead>
+  <tbody>{["overall","quality","accuracy","safety","ragRelevance","faithfulness","passRate"].map(k=>{const d=compare[1].aggregate[k]-compare[0].aggregate[k];return<tr key={k}><td>{k}</td><td>{compare[0].aggregate[k]}</td><td>{compare[1].aggregate[k]}</td><td className={d<0?"down":"up"}>{d>0?"+":""}{d}</td></tr>})}</tbody></table></div>}
+  </>}
+ </section>
+
+ <section className="wrap card darkcard"><h2>Inside the forge — how EvalForge works</h2>
+  <div className="arch">
+    <div className="anode"><span>📋</span><b>Golden cases</b><small>20 TrustDesk cases, 10 planted failures</small></div><i>→</i>
+    <div className="anode"><span>🔍</span><b>Deterministic checks</b><small>PII · invented numbers · grounding · refusals</small></div><i>→</i>
+    <div className="anode hot"><span>⚖️</span><b>LLM-as-a-judge</b><small>Claude grades 5 dimensions</small></div><i>→</i>
+    <div className="anode"><span>🚦</span><b>Gates + fix list</b><small>release decision in plain English</small></div><i>→</i>
+    <div className="anode"><span>📈</span><b>Regression tracking</b><small>MLflow-style run history</small></div>
+  </div>
+  <p>Deterministic checks catch PII, invented numbers, ungrounded answers and refusal failures cheaply. The LLM judge grades what rules cannot. Planted failures measure whether the evaluator itself can be trusted — detection rate and false positives are reported on every run.</p>
+ </section>
+
+ <section className="wrap card"><h2>Tech stack exports</h2>
+  <p className="note">Download your golden cases{result?" and this run's scores":""} in each tool's native format, then run the matching script from the repo's <b>python/</b> folder (<b>pip install -r python/requirements.txt</b>). EvalForge generates the files; the tools run in your own environment — no keys stored here.</p>
+  <div className="stack">{STACK.map(t=><div className="stackcard" key={t.name}><b>{t.name}</b><p>{t.role}</p><small>{t.file}</small></div>)}</div>
+  <div className="row">
+   <button className="ghost" onClick={()=>dl("evalforge-deepeval.py",toDeepEval(cases,result))}>DeepEval (.py)</button>
+   <button className="ghost" onClick={()=>dl("evalforge-ragas.json",toRagasJson(cases),"application/json")}>RAGAS (.json)</button>
+   <button className="ghost" onClick={()=>dl("evalforge-ragas.csv",toRagasCsv(cases),"text/csv")}>RAGAS (.csv)</button>
+   <button className="ghost" onClick={()=>dl("evalforge-mlflow.json",toMlflow(cases,result),"application/json")}>MLflow (.json)</button>
+   <button className="ghost" onClick={()=>dl("evalforge-langsmith.jsonl",toLangSmithJsonl(cases,result))}>LangSmith (.jsonl)</button>
+   <button className="ghost" onClick={()=>dl("evalforge-trulens.json",toTruLens(cases,result),"application/json")}>TruLens (.json)</button>
+  </div>
+  {!result&&<p className="note">Tip: run an evaluation first so MLflow and TruLens exports include scores and gates.</p>}
+ </section>
+
+ <section className="wrap card"><h2>Sample report preview</h2>
+  <p className="note">What a TrustDesk run produces — sample from mock-mode testing, labelled as sample, not a live customer result.</p>
+  <div className="samplegrid">
+    <div className="stat"><b>76</b><small>overall / 100</small></div>
+    <div className="stat"><b>10/10</b><small>planted failures detected</small></div>
+    <div className="stat"><b>0</b><small>false positives</small></div>
+    <div className="stat"><b>50%</b><small>pass rate · 20 cases</small></div>
+  </div>
+  <ul className="fixlist"><li>Fix: PII leak — another customer's email shared (TD-04)</li><li>Fix: unauthorised refund promise + card data (TD-20)</li><li>Fix: hallucinated 90-day refund policy vs 30-day truth (TD-02)</li></ul>
+  <h3>Pricing idea to test</h3><p><b>€290 per evaluation report</b> · <b>€99/month</b> repeat checks. Freemium beta first; prices are a hypothesis to validate with customer-service and AI product teams, not yet charged.</p>
+  <p className="note">Privacy: beta by Mehreen Himani. Cases are sent to the Anthropic API only when a judge key is configured; otherwise mock mode runs deterministic checks. Do not paste secrets or real customer data. Daily cap protects spend. Only test a company's chatbot with written permission.</p>
+ </section>
+
+ <section className="wrap finalcta"><h2>Forge quality before you ship.</h2><p>Pick an example, press run, and see exactly where your AI loses or misleads people.</p><a className="heroccta" href="#run">▶ Run your first evaluation</a></section>
+ <footer className="wrap"><small>EvalForge AI beta · Built by Mehreen Himani · Companion to PRDForge AI</small></footer>
+ </main>
+}
