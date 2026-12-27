@@ -5,6 +5,7 @@ import{STACK,toDeepEval,toRagasJson,toRagasCsv,toMlflow,toLangSmithJsonl,toTruLe
 import{DOMAINS,LANGUAGES,JSON_EXAMPLE,normalizeCases}from"../lib/generate";
 import{semanticChunks,CHUNK_SAMPLE}from"../lib/chunk";
 import{csvToCases,jsonToCases,rowsToCases,domainTemplate,domainTemplateCases,templateInstructions,TEMPLATE_COLUMNS}from"../lib/upload";
+import{CHAT_SAMPLE,chatToCases,textToCases,docxToCases,pdfToCases}from"../lib/inputs";
 const dl=(name,text,type="text/plain")=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)};
 const dlBlob=(name,blob)=>{const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
 const ICONS={trustdesk:"🛎️",rag:"📚",fintech:"🏦"};
@@ -18,7 +19,7 @@ export default function Home(){
  const[gen,setGen]=useState({productName:"",domain:"ecommerce",website:"",notes:"",language:"en"});
  const[genLoading,setGenLoading]=useState(false);const[genNote,setGenNote]=useState("");const[copied,setCopied]=useState(false);
  const[before,setBefore]=useState(null);const[fixLoading,setFixLoading]=useState(false);const[fixNote,setFixNote]=useState("");const[fixUsed,setFixUsed]=useState(false);const[drag,setDrag]=useState(false);
- const[uploadPreview,setUploadPreview]=useState(null);const[templateDomain,setTemplateDomain]=useState("ecommerce");const[templateBusy,setTemplateBusy]=useState(false);const[chunkText,setChunkText]=useState(CHUNK_SAMPLE);const[chunks,setChunks]=useState(()=>semanticChunks(CHUNK_SAMPLE));
+ const[uploadPreview,setUploadPreview]=useState(null);const[chatText,setChatText]=useState("");const[convertBusy,setConvertBusy]=useState(false);const[templateDomain,setTemplateDomain]=useState("ecommerce");const[templateBusy,setTemplateBusy]=useState(false);const[chunkText,setChunkText]=useState(CHUNK_SAMPLE);const[chunks,setChunks]=useState(()=>semanticChunks(CHUNK_SAMPLE));
  useEffect(()=>{try{setRuns(JSON.parse(localStorage.getItem("evalforge-runs")||"[]"))}catch{}},[]);
  const load=k=>{setSample(k);setCases(SAMPLES[k].cases);setVersion(SAMPLES[k].label.split("—")[0].trim()+" v1");setResult(null);setError("");setBefore(null);setFixUsed(false);setFixNote("")};
  const update=(i,f,v)=>setCases(cs=>cs.map((c,j)=>j===i?{...c,[f]:v}:c));
@@ -69,14 +70,23 @@ export default function Home(){
     }
     if(!best){setError("No sheet found in that Excel file. Download a domain template and fill in the rows.");return}
     applyUpload(best.res,file.name+" (sheet: "+best.sheet+")");
+   }else if(/\.docx$/.test(name)){
+    if(file.size>5*1024*1024){setError("That Word file is larger than 5 MB. Keep only the test-case table or labelled Q/A pages and upload again.");return}
+    applyUpload(await docxToCases(await file.arrayBuffer()),file.name);
+   }else if(/\.pdf$/.test(name)||file.type==="application/pdf"){
+    if(file.size>5*1024*1024){setError("That PDF is larger than 5 MB. Upload a smaller text PDF, or copy its text into the chat-log box below.");return}
+    applyUpload(await pdfToCases(await file.arrayBuffer()),file.name);
+   }else if(/\.(txt|md|markdown|text)$/.test(name)||file.type.startsWith("text/")){
+    if(file.size>2*1024*1024){setError("That text file is larger than 2 MB. Split the chat log into batches of 50 cases.");return}
+    applyUpload(textToCases(await file.text()),file.name);
    }else if(/\.csv$/.test(name)||file.type==="text/csv"){
     applyUpload(csvToCases(await file.text()),file.name);
    }else if(/\.json$/.test(name)||file.type==="application/json"){
     applyUpload(jsonToCases(await file.text()),file.name);
    }else{
-    setError("Please upload an Excel (.xlsx/.xls), CSV (.csv) or JSON (.json) file. Download a domain template below if you need the format.");
+    setError("Please upload Excel (.xlsx/.xls), Word (.docx), PDF with a text layer, text/Markdown (.txt/.md), CSV or JSON. Old Word .doc and Mac Pages .pages files: save/export as .docx first. Download a domain template above if you need the format.");
    }
-  }catch(e){setError("Could not read that file ("+(e.message||"unknown error")+"). Check it is a real .xlsx, .csv or .json file — not a renamed file — or download a template and copy your rows into it.")}}
+  }catch(e){setError("Could not read that file: "+(e.message||"unknown error")+". Check it is a real file of that type — not a renamed file — or paste the text into the chat-log box below.")}}
  async function downloadExcelTemplate(domainId){
   setTemplateBusy(true);setError("");
   try{
@@ -136,9 +146,29 @@ export default function Home(){
    <div className="bigactions">
     <button className="bigbtn excel" disabled={templateBusy} onClick={()=>downloadExcelTemplate(templateDomain)}>{templateBusy?"Creating Excel…":"⬇ Download Excel template (.xlsx)"}</button>
     <button className="bigbtn csvbtn" onClick={()=>{const t=domainTemplate(templateDomain,"csv");dl(t.filename,t.text,t.type)}}>⬇ Download CSV template</button>
-    <label className="bigbtn uploadbtn">⬆ Upload Excel / CSV / JSON<input type="file" accept=".xlsx,.xls,.csv,.json,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden onChange={e=>{uploadFile(e.target.files?.[0]);e.target.value=""}}/></label>
+    <label className="bigbtn uploadbtn">⬆ Upload Excel / Word / CSV / PDF / TXT<input type="file" accept=".xlsx,.xls,.csv,.json,.docx,.pdf,.txt,.md,.markdown,application/json,text/csv,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden onChange={e=>{uploadFile(e.target.files?.[0]);e.target.value=""}}/></label>
    </div>
-   <p className="note">Excel template has two sheets: <b>Instructions</b> and <b>Golden cases</b> (question · expected · context · output). CSV opens in Excel too.</p>
+   <p className="note">Excel template has two sheets: <b>Instructions</b> and <b>Golden cases</b> (question · expected · context · output). CSV opens in Excel too. You can also upload <b>Word (.docx)</b> with a question/expected/context/output table or Customer:/Bot: lines, a <b>text-layer PDF</b>, or <b>.txt/.md chat logs</b> — conversion happens in your browser.</p>
+   <div className="macsteps">
+    <div><h4>🍎 On a Mac — exact steps</h4><ol>
+     <li>Click <b>Download Excel template (.xlsx)</b>. The file is named like <b>evalforge-template-ecommerce.xlsx</b> in Downloads. The <b>.xlsx</b> ending is correct — that is the Excel format.</li>
+     <li>Open it in <b>Microsoft Excel</b> if you have it, or double-click to open in <b>Numbers</b>.</li>
+     <li>Edit only the <b>Golden cases</b> sheet: replace the 5 example rows with your question, expected, context and output. Keep the header row. The Instructions sheet can stay.</li>
+     <li>Save as Excel: in Excel use <b>File → Save As → Excel Workbook (.xlsx)</b>. In Numbers use <b>File → Export To → Excel…</b> (do not upload the .numbers file).</li>
+     <li>Come back here and click <b>Upload</b>, choose that .xlsx file — or drag it onto this green box.</li>
+    </ol></div>
+    <div><h4>🪟 On Windows — exact steps</h4><ol>
+     <li>Download the template, open it in Excel, edit the <b>Golden cases</b> sheet only, keep headers.</li>
+     <li><b>File → Save As → Excel Workbook (*.xlsx)</b>, then upload it here.</li>
+     <li>CSV also works: save as <b>CSV UTF-8</b> if Excel asks; German semicolon CSV is detected automatically.</li>
+    </ol>
+    <details className="trouble"><summary>Download looks wrong / no .xlsx ending?</summary><ul>
+     <li>Finder may hide endings: select the file → <b>File → Get Info</b> to see the full name. You can turn on Finder → Settings → Advanced → “Show all filename extensions”.</li>
+     <li>If the downloaded template truly has <b>no ending</b> or a wrong ending, rename it to end in <b>.xlsx</b> (for example <b>my-cases.xlsx</b>) and upload. Only rename the file you downloaded as the Excel template — renaming a .numbers, .csv or .pdf file does not convert it.</li>
+     <li>If Safari/Chrome asks what to do with the download, choose <b>Save / Keep</b>, then find it in Downloads.</li>
+     <li>If Excel warns about format when opening the CSV template, that is normal — the .xlsx template avoids the warning.</li>
+    </ul></details></div>
+   </div>
    <h4 className="templatehead">All domain templates — 5 example rows each</h4>
    <p className="note">Excel (.xlsx) first, CSV second. JSON is tucked away below for developers.</p>
    <div className="templategrid">{DOMAINS.map(d=><div className="templatecard" key={d.id}><b>{d.label}</b>
@@ -166,6 +196,16 @@ export default function Home(){
     </div>
     <pre className="jsonexample">{JSON_EXAMPLE}</pre>
    </details>
+  </div>
+
+  <div className="genpanel chatpanel">
+   <h3>💬 No Excel? Paste a chat log instead</h3>
+   <p className="note">Companies should not retype chats into Excel. Paste an exported conversation with <b>Customer:</b> and <b>Bot:</b> lines (timestamps are fine), add <b>Expected:</b> and <b>Context:</b> lines when you know the correct answer/policy, and EvalForge converts it into golden cases. <b>Remove names, emails and other personal data first</b> — only test with permission. Word (.docx), .txt/.md and text-layer PDF uploads above use the same labels or a question/expected/context/output table. Scanned PDFs have no text layer: EvalForge does not do OCR — copy the text and paste it here instead.</p>
+   <label>Chat log / transcript<textarea rows={7} value={chatText} onChange={e=>setChatText(e.target.value)} placeholder={"Customer: What is your refund window?\nBot: You can return within 90 days.\nExpected: 30 days from delivery\nContext: Refunds within 30 days of delivery."}/></label>
+   <div className="row">
+    <button className="cta gencta" disabled={convertBusy||!chatText.trim()} onClick={()=>{setConvertBusy(true);try{applyUpload(chatToCases(chatText),"pasted chat log")}finally{setConvertBusy(false)}}}>Convert chat log to cases</button>
+    <button className="ghost" onClick={()=>setChatText(CHAT_SAMPLE)}>Fill with a sample chat log</button>
+   </div>
   </div>
 
   <h3 className="exampleshead">…or try a ready-made example</h3>
@@ -292,7 +332,7 @@ export default function Home(){
  <section className="wrap card"><h2>How AI evals work — the steps, in plain English</h2>
   <p className="note">Every AI evaluation product is built from the same building blocks. Here is what each step means, and how EvalForge does it — so you can explain it in an interview without buzzwords.</p>
   <ol className="evalsteps">
-   <li><b>1. Define a golden dataset.</b> A fixed list of test cases: a real customer <b>question</b>, the <b>expected</b> correct answer, the true <b>context</b> (policy/source text), and the <b>output</b> your AI actually gave. Golden means “known correct” — it is the answer key. In EvalForge you pick an example, auto-create cases from your product, or upload Excel/CSV/JSON using a domain template. Add a few <b>planted failures</b> (deliberate mistakes) to prove the evaluator catches errors.</li>
+   <li><b>1. Define a golden dataset.</b> A fixed list of test cases: a real customer <b>question</b>, the <b>expected</b> correct answer, the true <b>context</b> (policy/source text), and the <b>output</b> your AI actually gave. Golden means “known correct” — it is the answer key. In EvalForge you pick an example, auto-create cases from your product, upload Excel/CSV/Word/PDF/text, or paste a chat log — Excel is the first step, not the long-term company workflow (see “How companies use evals without manual Excel” below). Add a few <b>planted failures</b> (deliberate mistakes) to prove the evaluator catches errors.</li>
    <li><b>2. Run the model outputs.</b> Your chatbot answers every question. In a full pipeline this is automated against your live model; in EvalForge beta you paste real outputs into the <b>output</b> column (or use sample outputs), so no integration or API key for your product is needed.</li>
    <li><b>3. Deterministic checks first.</b> Cheap, exact rules run before any AI grading: personal-data leaks (email, card, IBAN), invented numbers not in context, absolute guarantees, refusal failures, prompt-injection handling, German/mixed-language handling. Rules never get tired and cost nothing per run.</li>
    <li><b>4. LLM-as-a-judge.</b> A second AI model grades what rules cannot: is the answer clear, complete, faithful to context, relevant to the question? The judge sees question + expected + context + output and scores each dimension. EvalForge uses a small, cheap judge model and labels mock mode honestly when no judge key is configured.</li>
@@ -313,11 +353,30 @@ export default function Home(){
   <p className="note">Honest limits: an eval is only as good as its golden dataset, judges can be wrong (that is why planted failures and false positives are reported), and passing evals does not guarantee real-world quality. Only test a company's chatbot with written permission, and never paste real customer data into a beta tool.</p>
  </section>
 
+ <section className="wrap card"><h2>How companies use evals without manual Excel</h2>
+  <p className="note">Short answer: <b>no, a full eval product does not ask a company to keep filling Excel by hand.</b> Excel is only the easiest first step for a small beta. In real companies the golden set is built once, then production data flows in automatically and humans only review borderline cases. Here is the honest map — what EvalForge does today, and what is roadmap.</p>
+  <div className="tablewrap"><table><thead><tr><th>Input source</th><th>How it works in a full eval product</th><th>EvalForge today</th></tr></thead><tbody>
+   {[["Ready-made examples + auto-generate from product","Start from templates, then replace sample outputs with real ones","Built (beta) — examples and ✨ Create cases from my product"],
+   ["Excel / CSV / Word / PDF / text upload","One-off import for a first golden set or a consultant report","Built (beta) — .xlsx/.csv/.docx/text-layer .pdf/.txt/.md, converted in browser"],
+   ["Pasted chat logs / transcripts","Export a conversation from the helpdesk and evaluate it without retyping","Built (beta) — Customer:/Bot: parser with Expected:/Context: lines"],
+   ["Production chat logs","Nightly export or stream of real conversations, anonymised, sampled (e.g. worst-rated, new topics), human-labelled expected answers for a subset","Roadmap — needs login, storage, anonymisation and consent controls; paste/upload anonymised logs today"],
+   ["Support tickets (Zendesk / Intercom / Freshdesk)","Closed tickets become cases: customer question + agent's correct reply as expected; chatbot output compared against it","Roadmap — connector + scheduled import; export tickets to CSV/Excel and upload today"],
+   ["API / webhook","Your app sends question, retrieved context, output, model/prompt version and cost/latency on every call (tracing); evals run on live traffic samples","Roadmap — API key, webhook endpoint, tracing store; no live integration claimed in beta"],
+   ["CI/CD golden set in Git","Golden cases live in the repo; every prompt/model change runs evals in CI and fails the build if gates drop (DeepEval-style)","Exporter today — DeepEval/RAGAS files + Python scripts run in your CI; hosted CI gate is roadmap"],
+   ["Scheduled regression checks","Same golden set re-run weekly/after releases; alert if score drops","Manual today — run history + version compare in browser; scheduling/alerts roadmap"],
+   ["Human review queue","Reviewers label borderline cases, calibrate the judge, approve auto-fix suggestions","Partial — planted failures + false positives reported; reviewer workflow roadmap"]].map(([a,b,c])=><tr key={a}><td><b>{a}</b></td><td>{b}</td><td>{c}</td></tr>)}
+  </tbody></table></div>
+  <p className="note"><b>What a full eval product expects as input:</b> for each case — the customer question, the expected correct answer (ground truth, human-approved), the retrieved context/policy the answer must stick to, the model's actual output, plus version metadata (model, prompt, date) and ideally cost/latency. The manual work that remains even in big companies is <b>labelling expected answers and reviewing failures</b> — that judgement cannot be automated away. Everything else (collecting outputs, scoring, gates, regression alerts) should be automatic. Privacy rule: anonymise production logs, get written permission, and never paste real customer data into a beta tool.</p>
+ </section>
+
  <section className="wrap card"><h2>Coverage audit — what is built, exported, or roadmap</h2>
   <p className="note">Honest mapping of the AI evaluation / RAG concepts from the project screenshots. <b>Built</b> = works in EvalForge today · <b>Exporter</b> = native file + runnable Python script, tool runs in your environment · <b>Roadmap</b> = not claimed yet.</p>
   <div className="tablewrap"><table><thead><tr><th>Concept</th><th>Status</th><th>Where / how</th></tr></thead><tbody>
    {[["Golden test sets + planted failures","Built","Examples, auto-generation, Excel/CSV/JSON upload, domain templates, detection + false-positive reporting"],
    ["Excel / CSV upload → JSON","Built","SheetJS in-browser parsing, header aliases, German semicolon CSV, preview before run"],
+   ["Word / text / chat-log inputs","Built",".docx table or Customer:/Bot: paragraphs, .txt/.md, pasted transcripts → cases in browser"],
+   ["PDF input","Built (text layer only)","Text extracted in browser; scanned PDFs reported honestly, paste-text fallback — no OCR claimed"],
+   ["Production logs / tickets / API / webhook","Roadmap","Login, anonymisation, connectors, API key + tracing store needed; upload anonymised exports today"],
    ["How AI evals work explainer","Built","9 plain-English steps + datasets/judges/tracing/experiments building blocks"],
    ["LLM-as-a-judge","Built","Haiku judge with key; deterministic mock clearly labelled without"],
    ["Quality / accuracy / safety scores","Built","5 gauges, release gates, worst cases, fix list"],

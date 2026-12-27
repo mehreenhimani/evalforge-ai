@@ -141,3 +141,50 @@ eval products are generally built (datasets, judges/metrics, tracing,
 experiments, human review) mapped honestly to what EvalForge does today,
 with limits stated (golden-set quality, judge fallibility, permission,
 no real customer data in beta).
+
+## Mac Excel steps + less-manual inputs (27 Dec 2026)
+Mehreen's Mac feedback: the downloaded template ending in **.xlsx is the
+correct Excel format**, but the steps were not clear. Step 1 now shows exact
+Mac steps (download → open in Excel or Numbers → edit only the **Golden
+cases** sheet, keep headers → Excel: File → Save As → Excel Workbook
+(.xlsx); Numbers: File → Export To → Excel, never upload .numbers → upload
+or drag onto the green box), Windows steps, and troubleshooting (Finder
+hiding extensions via Get Info; rename only the downloaded template to end
+in .xlsx if it truly has no/wrong ending — renaming .numbers/.csv/.pdf does
+not convert it). The same steps are inside the Excel template's
+Instructions sheet (`templateInstructions` in `lib/upload.js`).
+
+Less manual work (`lib/inputs.js`, all conversion in the browser):
+- **Paste chat log**: Customer:/Bot: or Q:/A: transcripts (timestamps OK,
+  multi-line messages kept together), optional Expected:/Context: lines;
+  missing expected/context produce plain warnings, not silent weak scores.
+  Sample chat log button included. Remove personal data before pasting.
+- **Word .docx**: table with question/expected/context/output columns,
+  two-column label/value table, or Customer:/Bot: paragraphs. Parsed by
+  unzipping `word/document.xml` with the platform `DecompressionStream`
+  (no new dependency); password-protected/oversized files rejected plainly.
+  Old .doc / Pages .pages must be saved/exported as .docx first.
+- **.txt/.md**: chat labels, Markdown table, or delimited table.
+- **PDF**: best-effort **text-layer extraction only** (FlateDecode streams,
+  Tj/TJ text) in the browser. Scanned/image PDFs get an honest "no text
+  layer — EvalForge does not do OCR" error with copy-paste fallback.
+  PDF line breaks can split answers, so users are told to check Step 2.
+- Upload button/drag-drop now accept .xlsx/.xls/.docx/.pdf/.txt/.md/.csv/.json
+  (Excel/Word/PDF max 5 MB, text max 2 MB, max 50 cases).
+
+## How companies use evals without manual Excel (UI section)
+Excel is the beta first step, not the company workflow. The UI maps each
+source honestly: examples/auto-generate, file upload and pasted logs are
+**Built (beta)**; production chat logs (anonymised, sampled, human-labelled
+subset), support-ticket connectors (Zendesk/Intercom/Freshdesk), API/webhook
+tracing (question/context/output/model/prompt version/cost/latency),
+scheduled regression alerts and a human-review queue are **Roadmap**
+(login, storage, anonymisation, connectors, API key needed). CI/CD golden
+set in Git is **Exporter today** (DeepEval/RAGAS + Python scripts run in
+your CI). Full-product input per case: question, human-approved expected
+answer, retrieved context/policy, actual output, version metadata.
+Labelling expected answers and reviewing failures remains human work.
+Verified 27 Dec 2026: chat sample 3 cases; .txt timestamps + same-line Q/A
+2; Markdown table 2; .docx table 2; .docx labels 2; text-layer PDF 2;
+scanned PDF honest no-OCR error; `npm run build` passed; production
+homepage contains Mac steps, chat panel and companies section.
