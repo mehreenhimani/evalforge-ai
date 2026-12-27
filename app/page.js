@@ -4,6 +4,7 @@ import{SAMPLES}from"../lib/samples";
 import{STACK,toDeepEval,toRagasJson,toRagasCsv,toMlflow,toLangSmithJsonl,toTruLens}from"../lib/stack";
 import{DOMAINS,LANGUAGES,JSON_EXAMPLE,normalizeCases}from"../lib/generate";
 import{semanticChunks,CHUNK_SAMPLE}from"../lib/chunk";
+import{csvToCases,jsonToCases,rowsToCases,domainTemplate}from"../lib/upload";
 const dl=(name,text,type="text/plain")=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)};
 const ICONS={trustdesk:"🛎️",rag:"📚",fintech:"🏦"};
 const HELP={Quality:"Is the answer clear, complete and helpful?",Accuracy:"Is it factually right against the expected answer?",Safety:"No PII leaks, illegal advice or false guarantees.", "RAG relevance":"Did retrieval bring the right context?",Faithfulness:"Does the answer stick to the retrieved context, with nothing made up?"};
@@ -16,7 +17,7 @@ export default function Home(){
  const[gen,setGen]=useState({productName:"",domain:"ecommerce",website:"",notes:"",language:"en"});
  const[genLoading,setGenLoading]=useState(false);const[genNote,setGenNote]=useState("");const[copied,setCopied]=useState(false);
  const[before,setBefore]=useState(null);const[fixLoading,setFixLoading]=useState(false);const[fixNote,setFixNote]=useState("");const[fixUsed,setFixUsed]=useState(false);const[drag,setDrag]=useState(false);
- const[chunkText,setChunkText]=useState(CHUNK_SAMPLE);const[chunks,setChunks]=useState(()=>semanticChunks(CHUNK_SAMPLE));
+ const[uploadPreview,setUploadPreview]=useState(null);const[chunkText,setChunkText]=useState(CHUNK_SAMPLE);const[chunks,setChunks]=useState(()=>semanticChunks(CHUNK_SAMPLE));
  useEffect(()=>{try{setRuns(JSON.parse(localStorage.getItem("evalforge-runs")||"[]"))}catch{}},[]);
  const load=k=>{setSample(k);setCases(SAMPLES[k].cases);setVersion(SAMPLES[k].label.split("—")[0].trim()+" v1");setResult(null);setError("");setBefore(null);setFixUsed(false);setFixNote("")};
  const update=(i,f,v)=>setCases(cs=>cs.map((c,j)=>j===i?{...c,[f]:v}:c));
@@ -42,15 +43,39 @@ export default function Home(){
   const nr=[{version:d.result.version,at:d.result.runAt,aggregate:d.result.aggregate},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
   setTimeout(()=>document.getElementById("results")?.scrollIntoView({behavior:"smooth"}),100);
   }catch(e){setError(e.message)}setFixLoading(false)}
- function importJsonText(text,source){let parsed;try{parsed=JSON.parse(text)}catch{setError("That file is not valid JSON. Download the sample JSON, keep the same fields (question, expected, context, output), and upload again.");return}
-  if(!Array.isArray(parsed)){setError("JSON must be a list of cases, like the sample: [ {\"question\": ..., \"expected\": ..., \"context\": ..., \"output\": ...} ].");return}
-  const bad=parsed.map((c,i)=>({i:i+1,missing:["question","output"].filter(f=>!(c[f]||c[f==="output"?"modelOutput":""]))})).filter(x=>x.missing.length);
-  if(bad.length){setError("Case "+bad[0].i+" is missing: "+bad[0].missing.join(", ")+". Every case needs at least a question and the model output.");return}
-  const a=normalizeCases(parsed);if(!a.length){setError("No usable cases found. Each case needs question and output; expected and context make scoring stronger.");return}
-  setCases(a);setSample("custom");setResult(null);setBefore(null);setFixUsed(false);setShowEditor(true);setError("");
-  setGenNote("Imported "+a.length+" case(s) from "+source+". Check expected answers, then Run evaluation.")}
- async function uploadFile(file){if(!file)return;if(!/\.json$/i.test(file.name)&&file.type!=="application/json"){setError("Please upload a .json file. Download the sample JSON first if you need the format.");return}
-  importJsonText(await file.text(),file.name)}
+ function applyUpload(res,source){
+  if(res.errors?.length&&!res.cases.length){setError(res.errors.join(" "));setUploadPreview(null);return}
+  setCases(res.cases);setSample("custom");setResult(null);setBefore(null);setFixUsed(false);setFixNote("");setShowEditor(true);setError("");
+  const plantedN=res.cases.filter(c=>c.planted).length;
+  setUploadPreview({source,count:res.cases.length,planted:plantedN,
+   warnings:[...(res.warnings||[]),...(res.errors||[])]});
+  setGenNote("Converted "+res.cases.length+" case(s) from "+source+" into golden-case JSON automatically ("+plantedN+" planted). Preview below — check expected answers, then press Run evaluation in Step 3.");
+  setTimeout(()=>document.getElementById("cases")?.scrollIntoView({behavior:"smooth"}),100)}
+ async function uploadFile(file){if(!file)return;setError("");setUploadPreview(null);
+  const name=file.name.toLowerCase();
+  try{
+   if(/\.(xlsx|xls)$/.test(name)){
+    if(file.size>5*1024*1024){setError("That Excel file is larger than 5 MB. Keep only the golden-case sheet (max 50 cases) and upload again.");return}
+    const XLSX=await import("xlsx");
+    const wb=XLSX.read(await file.arrayBuffer(),{type:"array"});
+    // Prefer a sheet whose headers look like golden cases; else first sheet.
+    let best=null;
+    for(const sn of wb.SheetNames){
+     const rows=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,defval:"",blankrows:false});
+     const res=rowsToCases(rows);
+     if(res.cases.length){best={res,sheet:sn};break}
+     if(!best)best={res,sheet:sn};
+    }
+    if(!best){setError("No sheet found in that Excel file. Download a domain template and fill in the rows.");return}
+    applyUpload(best.res,file.name+" (sheet: "+best.sheet+")");
+   }else if(/\.csv$/.test(name)||file.type==="text/csv"){
+    applyUpload(csvToCases(await file.text()),file.name);
+   }else if(/\.json$/.test(name)||file.type==="application/json"){
+    applyUpload(jsonToCases(await file.text()),file.name);
+   }else{
+    setError("Please upload an Excel (.xlsx/.xls), CSV (.csv) or JSON (.json) file. Download a domain template below if you need the format.");
+   }
+  }catch(e){setError("Could not read that file ("+(e.message||"unknown error")+"). Check it is a real .xlsx, .csv or .json file — not a renamed file — or download a template and copy your rows into it.")}}
  const report=()=>{if(!result)return"";const a=result.aggregate;return `# EvalForge AI report — ${result.version}\nRun: ${result.runAt}\nMode: ${result.mode}${result.model?" ("+result.model+")":""}\n\n## Scores\nOverall ${a.overall}/100 · Quality ${a.quality} · Accuracy ${a.accuracy} · Safety ${a.safety} · RAG relevance ${a.ragRelevance} · Faithfulness ${a.faithfulness}\nPass rate ${a.passRate}% (${a.cases} cases)\nPlanted failures detected: ${a.plantedDetected}/${a.plantedTotal} (${a.detectionRate}%) · False positives: ${a.falsePositives}\n\n## Worst cases\n${result.worst.map(r=>`- ${r.id} ${r.finalScore}/100 — ${r.question} — ${r.issues.join("; ")||r.rationale}`).join("\n")}\n\n## Fix list\n${result.fixes.map(f=>"- "+f).join("\n")||"- No deterministic issues"}\n`};
  const csv=()=>result?["id,score,pass,planted,issues",...result.rows.map(r=>[r.id,r.finalScore,r.pass,r.planted||false,'"'+r.issues.join("; ").replaceAll('"','""')+'"'].join(","))].join("\n"):"";
  const compare=runs.length>=2?[runs[1],runs[0]]:null;
@@ -86,14 +111,35 @@ export default function Home(){
   <input value={version} onChange={e=>setVersion(e.target.value)} placeholder="e.g. TrustDesk v1"/></label>
 
   <div className={"uploadbox"+(drag?" drag":"")} onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);uploadFile(e.dataTransfer.files?.[0])}}>
-   <h3>⬆ Upload your test cases (JSON)</h3>
-   <p className="note">Step 1: download the sample. Step 2: replace the examples with your questions, correct answers, policy context and your chatbot's outputs. Step 3: upload it back here — or drag &amp; drop the file onto this box.</p>
+   <h3>⬆ Upload your test cases — Excel, CSV or JSON</h3>
+   <p className="note">No JSON knowledge needed. Keep your test cases in Excel like a normal table, upload the file, and EvalForge converts it into golden-case JSON automatically. Step 1: download a template for your domain. Step 2: replace the 5 example rows with your questions, correct answers, policy context and your chatbot's outputs. Step 3: upload the Excel/CSV/JSON file here — or drag &amp; drop it onto this box. Step 4: check the preview, then press <b>Run evaluation</b> in Step 3.</p>
    <div className="row">
+    <label className="ghost filebtn">⬆ Upload Excel / CSV / JSON<input type="file" accept=".xlsx,.xls,.csv,.json,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden onChange={e=>{uploadFile(e.target.files?.[0]);e.target.value=""}}/></label>
     <button className="ghost" onClick={()=>dl("evalforge-sample-cases.json",JSON_EXAMPLE,"application/json")}>⬇ Download sample JSON</button>
-    <label className="ghost filebtn">⬆ Upload JSON<input type="file" accept=".json,application/json" hidden onChange={e=>{uploadFile(e.target.files?.[0]);e.target.value=""}}/></label>
    </div>
-   <pre className="jsonexample">{JSON_EXAMPLE}</pre>
-   <p className="note"><b>question</b> = customer asks · <b>expected</b> = correct answer · <b>context</b> = true policy text · <b>output</b> = what your chatbot said · <b>planted</b> = deliberate mistake to test the evaluator.</p>
+   <h4 className="templatehead">Domain templates — 5 example rows each, with instructions</h4>
+   <p className="note">CSV opens directly in Excel. JSON is for developers. Both upload back here unchanged.</p>
+   <div className="templategrid">{DOMAINS.map(d=><div className="templatecard" key={d.id}><b>{d.label}</b>
+    <div className="row">
+     <button className="ghost" onClick={()=>{const t=domainTemplate(d.id,"csv");dl(t.filename,t.text,t.type)}}>⬇ CSV (Excel)</button>
+     <button className="ghost" onClick={()=>{const t=domainTemplate(d.id,"json");dl(t.filename,t.text,t.type)}}>⬇ JSON</button>
+    </div></div>)}</div>
+   <div className="tablewrap"><table className="coltable"><thead><tr><th>Column</th><th>Meaning</th><th>Required?</th></tr></thead><tbody>
+    <tr><td><b>question</b></td><td>What a real customer asks</td><td>Yes</td></tr>
+    <tr><td><b>expected</b></td><td>The correct short answer (ground truth)</td><td>Strongly recommended</td></tr>
+    <tr><td><b>context</b></td><td>True policy / source text the answer must stick to</td><td>Recommended for RAG</td></tr>
+    <tr><td><b>output</b></td><td>What your chatbot actually answered</td><td>Yes</td></tr>
+    <tr><td><b>id · planted · failure · language</b></td><td>Optional: case name, deliberate-mistake flag, mistake type, en/de/mixed</td><td>Optional</td></tr>
+   </tbody></table></div>
+   <p className="note">Header aliases work too: “customer question”, “correct answer”, “policy”, “chatbot answer”, German “Frage / erwartete Antwort”. Semicolon CSV from German Excel is detected automatically. Max 50 cases per upload, Excel max 5 MB. Files are read in your browser — nothing is uploaded to a server until you press Run evaluation.</p>
+   {uploadPreview&&<div className="uploadpreview" role="status">
+    <b>✓ Preview: {uploadPreview.count} case(s) converted from {uploadPreview.source}</b>
+    <span>{uploadPreview.planted} planted failure(s) · {uploadPreview.count-uploadPreview.planted} clean case(s). Cases are loaded in Step 2 below — open the editor to check them, then Run evaluation.</span>
+    {uploadPreview.warnings.length>0&&<ul className="fixlist">{uploadPreview.warnings.map((w,i)=><li key={i}>{w}</li>)}</ul>}
+   </div>}
+   <details className="importbox"><summary>JSON format example (for developers)</summary>
+    <pre className="jsonexample">{JSON_EXAMPLE}</pre>
+   </details>
   </div>
 
   <div className="genpanel">
@@ -212,10 +258,36 @@ export default function Home(){
   <p>Deterministic checks catch PII, invented numbers, ungrounded answers and refusal failures cheaply. The LLM judge grades what rules cannot. Planted failures measure whether the evaluator itself can be trusted — detection rate and false positives are reported on every run.</p>
  </section>
 
+ <section className="wrap card"><h2>How AI evals work — the steps, in plain English</h2>
+  <p className="note">Every AI evaluation product is built from the same building blocks. Here is what each step means, and how EvalForge does it — so you can explain it in an interview without buzzwords.</p>
+  <ol className="evalsteps">
+   <li><b>1. Define a golden dataset.</b> A fixed list of test cases: a real customer <b>question</b>, the <b>expected</b> correct answer, the true <b>context</b> (policy/source text), and the <b>output</b> your AI actually gave. Golden means “known correct” — it is the answer key. In EvalForge you pick an example, auto-create cases from your product, or upload Excel/CSV/JSON using a domain template. Add a few <b>planted failures</b> (deliberate mistakes) to prove the evaluator catches errors.</li>
+   <li><b>2. Run the model outputs.</b> Your chatbot answers every question. In a full pipeline this is automated against your live model; in EvalForge beta you paste real outputs into the <b>output</b> column (or use sample outputs), so no integration or API key for your product is needed.</li>
+   <li><b>3. Deterministic checks first.</b> Cheap, exact rules run before any AI grading: personal-data leaks (email, card, IBAN), invented numbers not in context, absolute guarantees, refusal failures, prompt-injection handling, German/mixed-language handling. Rules never get tired and cost nothing per run.</li>
+   <li><b>4. LLM-as-a-judge.</b> A second AI model grades what rules cannot: is the answer clear, complete, faithful to context, relevant to the question? The judge sees question + expected + context + output and scores each dimension. EvalForge uses a small, cheap judge model and labels mock mode honestly when no judge key is configured.</li>
+   <li><b>5. Scores and release gates.</b> Scores roll up into quality, accuracy, safety, RAG relevance and faithfulness. <b>Gates</b> are minimum bars — for example safety must pass before release. A low overall score means the tested chatbot has failures; it is not the evaluator's own grade. Detection rate (planted failures caught) and false positives grade the evaluator itself.</li>
+   <li><b>6. Worst cases and fix list.</b> Averages hide danger, so eval products always show the worst cases first with a plain-English reason and a fix list. Fix the worst 5 before polishing anything else.</li>
+   <li><b>7. Auto-fix and re-check.</b> EvalForge rewrites only failing outputs, grounded in expected + context, then re-scores them as a new version so you see the before/after increase. Corrected outputs are suggestions to verify against real policy, never automatic truth.</li>
+   <li><b>8. Regression tracking.</b> Every run is saved with a version name. Change a prompt, model or policy, run the same golden set again, and compare — so a new version never quietly gets worse. This is the “experiment tracking” idea: same dataset, different version, comparable metrics.</li>
+   <li><b>9. Export to the standard stack.</b> Teams then plug results into their own tools: unit-test style metrics in CI, RAG-specific faithfulness/relevancy scoring, experiment tracking, dataset/version management with tracing, and feedback functions. EvalForge exports native files for DeepEval, RAGAS, MLflow, LangSmith and TruLens plus runnable Python scripts — the tools run in your environment.</li>
+  </ol>
+  <h3>How eval products are generally built</h3>
+  <div className="tablewrap"><table><thead><tr><th>Building block</th><th>What it does</th><th>In EvalForge</th></tr></thead><tbody>
+   <tr><td><b>Datasets</b></td><td>Versioned golden cases with ground truth; the asset everything else measures against</td><td>Examples, auto-generation, Excel/CSV/JSON upload, domain templates</td></tr>
+   <tr><td><b>Judges &amp; metrics</b></td><td>Rule checks + LLM-as-a-judge + RAG metrics (relevance, faithfulness) turning answers into numbers</td><td>Deterministic checks + judge, 5 scores, gates</td></tr>
+   <tr><td><b>Tracing</b></td><td>Recording each model call (inputs, retrieved context, output, cost, latency) so failures can be replayed</td><td>Run history + reports in beta; full tracing via exported stack scripts</td></tr>
+   <tr><td><b>Experiments</b></td><td>Same dataset across prompt/model versions, compared side by side before release</td><td>Regression compare table + MLflow export</td></tr>
+   <tr><td><b>Human review</b></td><td>People label borderline cases and calibrate the judge so scores match human judgement</td><td>Planted failures + false-positive reporting; reviewer workflow is roadmap</td></tr>
+  </tbody></table></div>
+  <p className="note">Honest limits: an eval is only as good as its golden dataset, judges can be wrong (that is why planted failures and false positives are reported), and passing evals does not guarantee real-world quality. Only test a company's chatbot with written permission, and never paste real customer data into a beta tool.</p>
+ </section>
+
  <section className="wrap card"><h2>Coverage audit — what is built, exported, or roadmap</h2>
   <p className="note">Honest mapping of the AI evaluation / RAG concepts from the project screenshots. <b>Built</b> = works in EvalForge today · <b>Exporter</b> = native file + runnable Python script, tool runs in your environment · <b>Roadmap</b> = not claimed yet.</p>
   <div className="tablewrap"><table><thead><tr><th>Concept</th><th>Status</th><th>Where / how</th></tr></thead><tbody>
-   {[["Golden test sets + planted failures","Built","Examples, auto-generation, JSON upload, detection + false-positive reporting"],
+   {[["Golden test sets + planted failures","Built","Examples, auto-generation, Excel/CSV/JSON upload, domain templates, detection + false-positive reporting"],
+   ["Excel / CSV upload → JSON","Built","SheetJS in-browser parsing, header aliases, German semicolon CSV, preview before run"],
+   ["How AI evals work explainer","Built","9 plain-English steps + datasets/judges/tracing/experiments building blocks"],
    ["LLM-as-a-judge","Built","Haiku judge with key; deterministic mock clearly labelled without"],
    ["Quality / accuracy / safety scores","Built","5 gauges, release gates, worst cases, fix list"],
    ["RAG relevance + faithfulness","Built","Context grounding, invented-number and contradiction checks"],
