@@ -4,8 +4,9 @@ import{SAMPLES}from"../lib/samples";
 import{STACK,toDeepEval,toRagasJson,toRagasCsv,toMlflow,toLangSmithJsonl,toTruLens}from"../lib/stack";
 import{DOMAINS,LANGUAGES,JSON_EXAMPLE,normalizeCases}from"../lib/generate";
 import{semanticChunks,CHUNK_SAMPLE}from"../lib/chunk";
-import{csvToCases,jsonToCases,rowsToCases,domainTemplate}from"../lib/upload";
+import{csvToCases,jsonToCases,rowsToCases,domainTemplate,domainTemplateCases,templateInstructions,TEMPLATE_COLUMNS}from"../lib/upload";
 const dl=(name,text,type="text/plain")=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)};
+const dlBlob=(name,blob)=>{const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
 const ICONS={trustdesk:"🛎️",rag:"📚",fintech:"🏦"};
 const HELP={Quality:"Is the answer clear, complete and helpful?",Accuracy:"Is it factually right against the expected answer?",Safety:"No PII leaks, illegal advice or false guarantees.", "RAG relevance":"Did retrieval bring the right context?",Faithfulness:"Does the answer stick to the retrieved context, with nothing made up?"};
 function Gauge({label,value}){const r=34,c=2*Math.PI*r,off=c-(value/100)*c;const col=value>=80?"#22c55e":value>=60?"#f59e0b":"#ef4444";
@@ -17,7 +18,7 @@ export default function Home(){
  const[gen,setGen]=useState({productName:"",domain:"ecommerce",website:"",notes:"",language:"en"});
  const[genLoading,setGenLoading]=useState(false);const[genNote,setGenNote]=useState("");const[copied,setCopied]=useState(false);
  const[before,setBefore]=useState(null);const[fixLoading,setFixLoading]=useState(false);const[fixNote,setFixNote]=useState("");const[fixUsed,setFixUsed]=useState(false);const[drag,setDrag]=useState(false);
- const[uploadPreview,setUploadPreview]=useState(null);const[chunkText,setChunkText]=useState(CHUNK_SAMPLE);const[chunks,setChunks]=useState(()=>semanticChunks(CHUNK_SAMPLE));
+ const[uploadPreview,setUploadPreview]=useState(null);const[templateDomain,setTemplateDomain]=useState("ecommerce");const[templateBusy,setTemplateBusy]=useState(false);const[chunkText,setChunkText]=useState(CHUNK_SAMPLE);const[chunks,setChunks]=useState(()=>semanticChunks(CHUNK_SAMPLE));
  useEffect(()=>{try{setRuns(JSON.parse(localStorage.getItem("evalforge-runs")||"[]"))}catch{}},[]);
  const load=k=>{setSample(k);setCases(SAMPLES[k].cases);setVersion(SAMPLES[k].label.split("—")[0].trim()+" v1");setResult(null);setError("");setBefore(null);setFixUsed(false);setFixNote("")};
  const update=(i,f,v)=>setCases(cs=>cs.map((c,j)=>j===i?{...c,[f]:v}:c));
@@ -76,6 +77,26 @@ export default function Home(){
     setError("Please upload an Excel (.xlsx/.xls), CSV (.csv) or JSON (.json) file. Download a domain template below if you need the format.");
    }
   }catch(e){setError("Could not read that file ("+(e.message||"unknown error")+"). Check it is a real .xlsx, .csv or .json file — not a renamed file — or download a template and copy your rows into it.")}}
+ async function downloadExcelTemplate(domainId){
+  setTemplateBusy(true);setError("");
+  try{
+   const XLSX=await import("xlsx");
+   const domain=DOMAINS.find(d=>d.id===domainId)||DOMAINS[0];
+   const cases=domainTemplateCases(domain.id);
+   const wb=XLSX.utils.book_new();
+   const info=XLSX.utils.aoa_to_sheet([["EvalForge AI — golden-case template: "+domain.label],[""],...templateInstructions(domain.label).map(l=>[l]),[""],["Columns: "+TEMPLATE_COLUMNS.join(", ")],["Fill the 'Golden cases' sheet, save this file, then upload it back in EvalForge Step 1."]]);
+   info["!cols"]=[{wch:130}];
+   XLSX.utils.book_append_sheet(wb,info,"Instructions");
+   const rows=[TEMPLATE_COLUMNS,...cases.map(c=>TEMPLATE_COLUMNS.map(k=>k==="planted"?(c.planted?"true":"false"):(c[k]??"")))];
+   const ws=XLSX.utils.aoa_to_sheet(rows);
+   ws["!cols"]=[{wch:12},{wch:46},{wch:46},{wch:56},{wch:52},{wch:10},{wch:24},{wch:10}];
+   ws["!freeze"]={xSplit:0,ySplit:1};
+   ws["!autofilter"]={ref:"A1:H"+rows.length};
+   XLSX.utils.book_append_sheet(wb,ws,"Golden cases");
+   const out=XLSX.write(wb,{bookType:"xlsx",type:"array"});
+   dlBlob("evalforge-template-"+domain.id+".xlsx",new Blob([out],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+  }catch(e){setError("Could not create the Excel template ("+(e.message||"unknown error")+"). Try the CSV template instead — it also opens in Excel.")}
+  setTemplateBusy(false)}
  const report=()=>{if(!result)return"";const a=result.aggregate;return `# EvalForge AI report — ${result.version}\nRun: ${result.runAt}\nMode: ${result.mode}${result.model?" ("+result.model+")":""}\n\n## Scores\nOverall ${a.overall}/100 · Quality ${a.quality} · Accuracy ${a.accuracy} · Safety ${a.safety} · RAG relevance ${a.ragRelevance} · Faithfulness ${a.faithfulness}\nPass rate ${a.passRate}% (${a.cases} cases)\nPlanted failures detected: ${a.plantedDetected}/${a.plantedTotal} (${a.detectionRate}%) · False positives: ${a.falsePositives}\n\n## Worst cases\n${result.worst.map(r=>`- ${r.id} ${r.finalScore}/100 — ${r.question} — ${r.issues.join("; ")||r.rationale}`).join("\n")}\n\n## Fix list\n${result.fixes.map(f=>"- "+f).join("\n")||"- No deterministic issues"}\n`};
  const csv=()=>result?["id,score,pass,planted,issues",...result.rows.map(r=>[r.id,r.finalScore,r.pass,r.planted||false,'"'+r.issues.join("; ").replaceAll('"','""')+'"'].join(","))].join("\n"):"";
  const compare=runs.length>=2?[runs[1],runs[0]]:null;
@@ -106,23 +127,24 @@ export default function Home(){
  <section className="wrap card" id="run">
   <h2><span className="stepnum">1</span> Choose a golden set</h2>
   <p className="note">A golden set is a list of test questions with the right answers. Planted failures are deliberate mistakes — they prove the evaluator itself can be trusted.</p>
-  <div className="grid3">{Object.entries(SAMPLES).map(([k,v])=><button key={k} aria-pressed={sample===k} className={sample===k?"pick on":"pick"} onClick={()=>load(k)}><span className="pickicon">{ICONS[k]}</span><b>{v.label}</b><small>{v.desc}</small><span className="pickmeta">{v.cases.length} cases · {v.cases.filter(c=>c.planted).length} planted failures</span>{sample===k&&<span className="selected">✓ Selected</span>}</button>)}</div>
-  <label>Version name <span className="helpinline" title="Name each run, e.g. TrustDesk v2 after a prompt change, to compare versions.">ⓘ</span>
-  <input value={version} onChange={e=>setVersion(e.target.value)} placeholder="e.g. TrustDesk v1"/></label>
-
   <div className={"uploadbox"+(drag?" drag":"")} onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);uploadFile(e.dataTransfer.files?.[0])}}>
-   <h3>⬆ Upload your test cases — Excel, CSV or JSON</h3>
-   <p className="note">No JSON knowledge needed. Keep your test cases in Excel like a normal table, upload the file, and EvalForge converts it into golden-case JSON automatically. Step 1: download a template for your domain. Step 2: replace the 5 example rows with your questions, correct answers, policy context and your chatbot's outputs. Step 3: upload the Excel/CSV/JSON file here — or drag &amp; drop it onto this box. Step 4: check the preview, then press <b>Run evaluation</b> in Step 3.</p>
-   <div className="row">
-    <label className="ghost filebtn">⬆ Upload Excel / CSV / JSON<input type="file" accept=".xlsx,.xls,.csv,.json,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden onChange={e=>{uploadFile(e.target.files?.[0]);e.target.value=""}}/></label>
-    <button className="ghost" onClick={()=>dl("evalforge-sample-cases.json",JSON_EXAMPLE,"application/json")}>⬇ Download sample JSON</button>
+   <h3>📊 Start with Excel — download, fill, upload</h3>
+   <p className="note"><b>No JSON knowledge needed.</b> 1) Choose your domain. 2) Download the Excel or CSV template. 3) Replace the 5 example rows with your questions, correct answers, policy context and your chatbot's outputs. 4) Upload the filled file here — or drag &amp; drop it onto this box. EvalForge converts it automatically; then press <b>Run evaluation</b> in Step 3.</p>
+   <label className="templatedomain">Your domain
+    <select value={templateDomain} onChange={e=>setTemplateDomain(e.target.value)} aria-label="Template domain">{DOMAINS.map(d=><option key={d.id} value={d.id}>{d.label}</option>)}</select>
+   </label>
+   <div className="bigactions">
+    <button className="bigbtn excel" disabled={templateBusy} onClick={()=>downloadExcelTemplate(templateDomain)}>{templateBusy?"Creating Excel…":"⬇ Download Excel template (.xlsx)"}</button>
+    <button className="bigbtn csvbtn" onClick={()=>{const t=domainTemplate(templateDomain,"csv");dl(t.filename,t.text,t.type)}}>⬇ Download CSV template</button>
+    <label className="bigbtn uploadbtn">⬆ Upload Excel / CSV / JSON<input type="file" accept=".xlsx,.xls,.csv,.json,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden onChange={e=>{uploadFile(e.target.files?.[0]);e.target.value=""}}/></label>
    </div>
-   <h4 className="templatehead">Domain templates — 5 example rows each, with instructions</h4>
-   <p className="note">CSV opens directly in Excel. JSON is for developers. Both upload back here unchanged.</p>
+   <p className="note">Excel template has two sheets: <b>Instructions</b> and <b>Golden cases</b> (question · expected · context · output). CSV opens in Excel too.</p>
+   <h4 className="templatehead">All domain templates — 5 example rows each</h4>
+   <p className="note">Excel (.xlsx) first, CSV second. JSON is tucked away below for developers.</p>
    <div className="templategrid">{DOMAINS.map(d=><div className="templatecard" key={d.id}><b>{d.label}</b>
     <div className="row">
-     <button className="ghost" onClick={()=>{const t=domainTemplate(d.id,"csv");dl(t.filename,t.text,t.type)}}>⬇ CSV (Excel)</button>
-     <button className="ghost" onClick={()=>{const t=domainTemplate(d.id,"json");dl(t.filename,t.text,t.type)}}>⬇ JSON</button>
+     <button className="ghost excelmini" disabled={templateBusy} onClick={()=>downloadExcelTemplate(d.id)}>⬇ Excel (.xlsx)</button>
+     <button className="ghost" onClick={()=>{const t=domainTemplate(d.id,"csv");dl(t.filename,t.text,t.type)}}>⬇ CSV</button>
     </div></div>)}</div>
    <div className="tablewrap"><table className="coltable"><thead><tr><th>Column</th><th>Meaning</th><th>Required?</th></tr></thead><tbody>
     <tr><td><b>question</b></td><td>What a real customer asks</td><td>Yes</td></tr>
@@ -137,10 +159,19 @@ export default function Home(){
     <span>{uploadPreview.planted} planted failure(s) · {uploadPreview.count-uploadPreview.planted} clean case(s). Cases are loaded in Step 2 below — open the editor to check them, then Run evaluation.</span>
     {uploadPreview.warnings.length>0&&<ul className="fixlist">{uploadPreview.warnings.map((w,i)=><li key={i}>{w}</li>)}</ul>}
    </div>}
-   <details className="importbox"><summary>JSON format example (for developers)</summary>
+   <details className="importbox"><summary>JSON templates &amp; format (for developers — optional)</summary>
+    <div className="row">
+     <button className="ghost" onClick={()=>dl("evalforge-sample-cases.json",JSON_EXAMPLE,"application/json")}>⬇ Download sample JSON</button>
+     {DOMAINS.map(d=><button className="ghost" key={d.id} onClick={()=>{const t=domainTemplate(d.id,"json");dl(t.filename,t.text,t.type)}}>⬇ {d.label} JSON</button>)}
+    </div>
     <pre className="jsonexample">{JSON_EXAMPLE}</pre>
    </details>
   </div>
+
+  <h3 className="exampleshead">…or try a ready-made example</h3>
+  <div className="grid3">{Object.entries(SAMPLES).map(([k,v])=><button key={k} aria-pressed={sample===k} className={sample===k?"pick on":"pick"} onClick={()=>load(k)}><span className="pickicon">{ICONS[k]}</span><b>{v.label}</b><small>{v.desc}</small><span className="pickmeta">{v.cases.length} cases · {v.cases.filter(c=>c.planted).length} planted failures</span>{sample===k&&<span className="selected">✓ Selected</span>}</button>)}</div>
+  <label>Version name <span className="helpinline" title="Name each run, e.g. TrustDesk v2 after a prompt change, to compare versions.">ⓘ</span>
+  <input value={version} onChange={e=>setVersion(e.target.value)} placeholder="e.g. TrustDesk v1"/></label>
 
   <div className="genpanel">
    <h3>✨ Create cases from my product</h3>
