@@ -3,6 +3,7 @@ import{useEffect,useState}from"react";
 import{SAMPLES}from"../lib/samples";
 import{STACK,toDeepEval,toRagasJson,toRagasCsv,toMlflow,toLangSmithJsonl,toTruLens}from"../lib/stack";
 import{DOMAINS,LANGUAGES,JSON_EXAMPLE,normalizeCases}from"../lib/generate";
+import{semanticChunks,CHUNK_SAMPLE}from"../lib/chunk";
 const dl=(name,text,type="text/plain")=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)};
 const ICONS={trustdesk:"🛎️",rag:"📚",fintech:"🏦"};
 const HELP={Quality:"Is the answer clear, complete and helpful?",Accuracy:"Is it factually right against the expected answer?",Safety:"No PII leaks, illegal advice or false guarantees.", "RAG relevance":"Did retrieval bring the right context?",Faithfulness:"Does the answer stick to the retrieved context, with nothing made up?"};
@@ -14,8 +15,10 @@ export default function Home(){
  const[loading,setLoading]=useState(false);const[error,setError]=useState("");const[json,setJson]=useState("");const[showEditor,setShowEditor]=useState(false);
  const[gen,setGen]=useState({productName:"",domain:"ecommerce",website:"",notes:"",language:"en"});
  const[genLoading,setGenLoading]=useState(false);const[genNote,setGenNote]=useState("");const[copied,setCopied]=useState(false);
+ const[before,setBefore]=useState(null);const[fixLoading,setFixLoading]=useState(false);const[fixNote,setFixNote]=useState("");const[fixUsed,setFixUsed]=useState(false);const[drag,setDrag]=useState(false);
+ const[chunkText,setChunkText]=useState(CHUNK_SAMPLE);const[chunks,setChunks]=useState(()=>semanticChunks(CHUNK_SAMPLE));
  useEffect(()=>{try{setRuns(JSON.parse(localStorage.getItem("evalforge-runs")||"[]"))}catch{}},[]);
- const load=k=>{setSample(k);setCases(SAMPLES[k].cases);setVersion(SAMPLES[k].label.split("—")[0].trim()+" v1");setResult(null);setError("")};
+ const load=k=>{setSample(k);setCases(SAMPLES[k].cases);setVersion(SAMPLES[k].label.split("—")[0].trim()+" v1");setResult(null);setError("");setBefore(null);setFixUsed(false);setFixNote("")};
  const update=(i,f,v)=>setCases(cs=>cs.map((c,j)=>j===i?{...c,[f]:v}:c));
  async function generateCases(){setGenLoading(true);setError("");setGenNote("");
   try{const r=await fetch("/api/generate-cases",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(gen)});
@@ -27,14 +30,34 @@ export default function Home(){
   }catch(e){setError(e.message)}setGenLoading(false)}
  async function run(){setLoading(true);setError("");
   try{const r=await fetch("/api/evaluate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cases,version})});
-  const d=await r.json();if(!r.ok)throw new Error(d.error||"Evaluation failed. Please try again.");setResult(d);
+  const d=await r.json();if(!r.ok)throw new Error(d.error||"Evaluation failed. Please try again.");setResult(d);setBefore(null);setFixUsed(false);setFixNote("");
   const nr=[{version:d.version,at:d.runAt,aggregate:d.aggregate},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
   setTimeout(()=>document.getElementById("results")?.scrollIntoView({behavior:"smooth"}),100);
   }catch(e){setError(e.message)}setLoading(false)}
+ async function autofix(){if(!result||fixUsed)return;setFixLoading(true);setError("");
+  try{const r=await fetch("/api/autofix",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cases,rows:result.rows,version})});
+  const d=await r.json();if(!r.ok)throw new Error(d.error||"Auto-fix failed. Please try again.");
+  setBefore(result);setCases(d.cases);setVersion(d.result.version);setResult(d.result);setFixUsed(true);
+  setFixNote(d.autofixNote+" Corrected "+d.corrected.length+" failing output(s); passing cases unchanged. One auto-fix loop per run — verify suggestions, then run again as a new version if you edit.");
+  const nr=[{version:d.result.version,at:d.result.runAt,aggregate:d.result.aggregate},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
+  setTimeout(()=>document.getElementById("results")?.scrollIntoView({behavior:"smooth"}),100);
+  }catch(e){setError(e.message)}setFixLoading(false)}
+ function importJsonText(text,source){let parsed;try{parsed=JSON.parse(text)}catch{setError("That file is not valid JSON. Download the sample JSON, keep the same fields (question, expected, context, output), and upload again.");return}
+  if(!Array.isArray(parsed)){setError("JSON must be a list of cases, like the sample: [ {\"question\": ..., \"expected\": ..., \"context\": ..., \"output\": ...} ].");return}
+  const bad=parsed.map((c,i)=>({i:i+1,missing:["question","output"].filter(f=>!(c[f]||c[f==="output"?"modelOutput":""]))})).filter(x=>x.missing.length);
+  if(bad.length){setError("Case "+bad[0].i+" is missing: "+bad[0].missing.join(", ")+". Every case needs at least a question and the model output.");return}
+  const a=normalizeCases(parsed);if(!a.length){setError("No usable cases found. Each case needs question and output; expected and context make scoring stronger.");return}
+  setCases(a);setSample("custom");setResult(null);setBefore(null);setFixUsed(false);setShowEditor(true);setError("");
+  setGenNote("Imported "+a.length+" case(s) from "+source+". Check expected answers, then Run evaluation.")}
+ async function uploadFile(file){if(!file)return;if(!/\.json$/i.test(file.name)&&file.type!=="application/json"){setError("Please upload a .json file. Download the sample JSON first if you need the format.");return}
+  importJsonText(await file.text(),file.name)}
  const report=()=>{if(!result)return"";const a=result.aggregate;return `# EvalForge AI report — ${result.version}\nRun: ${result.runAt}\nMode: ${result.mode}${result.model?" ("+result.model+")":""}\n\n## Scores\nOverall ${a.overall}/100 · Quality ${a.quality} · Accuracy ${a.accuracy} · Safety ${a.safety} · RAG relevance ${a.ragRelevance} · Faithfulness ${a.faithfulness}\nPass rate ${a.passRate}% (${a.cases} cases)\nPlanted failures detected: ${a.plantedDetected}/${a.plantedTotal} (${a.detectionRate}%) · False positives: ${a.falsePositives}\n\n## Worst cases\n${result.worst.map(r=>`- ${r.id} ${r.finalScore}/100 — ${r.question} — ${r.issues.join("; ")||r.rationale}`).join("\n")}\n\n## Fix list\n${result.fixes.map(f=>"- "+f).join("\n")||"- No deterministic issues"}\n`};
  const csv=()=>result?["id,score,pass,planted,issues",...result.rows.map(r=>[r.id,r.finalScore,r.pass,r.planted||false,'"'+r.issues.join("; ").replaceAll('"','""')+'"'].join(","))].join("\n"):"";
  const compare=runs.length>=2?[runs[1],runs[0]]:null;
  const planted=cases.filter(c=>c.planted).length;
+ const cleanRows=result?result.rows.filter(r=>!r.planted):[];const plantedRows=result?result.rows.filter(r=>r.planted):[];
+ const avgOf=rs=>rs.length?Math.round(rs.reduce((a,r)=>a+r.finalScore,0)/rs.length):null;
+ const cleanAvg=avgOf(cleanRows),plantedAvg=avgOf(plantedRows);
  return <main>
  {result&&<div className="stickybar" role="status"><span>⚒️ <b>{result.version}</b></span><span className="pillbig">{result.aggregate.overall}/100 overall</span><span>{result.aggregate.passRate}% pass</span><span>{result.aggregate.plantedDetected}/{result.aggregate.plantedTotal} planted failures caught</span><a href="#results">See results ↓</a></div>}
  <header className="hero"><div className="wrap">
@@ -61,6 +84,17 @@ export default function Home(){
   <div className="grid3">{Object.entries(SAMPLES).map(([k,v])=><button key={k} aria-pressed={sample===k} className={sample===k?"pick on":"pick"} onClick={()=>load(k)}><span className="pickicon">{ICONS[k]}</span><b>{v.label}</b><small>{v.desc}</small><span className="pickmeta">{v.cases.length} cases · {v.cases.filter(c=>c.planted).length} planted failures</span>{sample===k&&<span className="selected">✓ Selected</span>}</button>)}</div>
   <label>Version name <span className="helpinline" title="Name each run, e.g. TrustDesk v2 after a prompt change, to compare versions.">ⓘ</span>
   <input value={version} onChange={e=>setVersion(e.target.value)} placeholder="e.g. TrustDesk v1"/></label>
+
+  <div className={"uploadbox"+(drag?" drag":"")} onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);uploadFile(e.dataTransfer.files?.[0])}}>
+   <h3>⬆ Upload your test cases (JSON)</h3>
+   <p className="note">Step 1: download the sample. Step 2: replace the examples with your questions, correct answers, policy context and your chatbot's outputs. Step 3: upload it back here — or drag &amp; drop the file onto this box.</p>
+   <div className="row">
+    <button className="ghost" onClick={()=>dl("evalforge-sample-cases.json",JSON_EXAMPLE,"application/json")}>⬇ Download sample JSON</button>
+    <label className="ghost filebtn">⬆ Upload JSON<input type="file" accept=".json,application/json" hidden onChange={e=>{uploadFile(e.target.files?.[0]);e.target.value=""}}/></label>
+   </div>
+   <pre className="jsonexample">{JSON_EXAMPLE}</pre>
+   <p className="note"><b>question</b> = customer asks · <b>expected</b> = correct answer · <b>context</b> = true policy text · <b>output</b> = what your chatbot said · <b>planted</b> = deliberate mistake to test the evaluator.</p>
+  </div>
 
   <div className="genpanel">
    <h3>✨ Create cases from my product</h3>
@@ -117,6 +151,26 @@ export default function Home(){
  {result&&<section className="wrap card results" id="results">
   <h2>Results — {result.version}</h2>
   <p className="note">Mode: <b>{result.mode}</b>{result.model?" · "+result.model:""}{result.note?" · "+result.note:""}{result.mode.includes("mock")?" · Mock mode: deterministic checks only, no live judge key.":""}</p>
+  <div className="scoremeaning">
+   <h3>What this score means</h3>
+   <p><b>{result.aggregate.overall}/100 is the quality of the tested chatbot outputs — not EvalForge's score.</b> EvalForge is the examiner; the chatbot answers are the student. A low score means the answers contain mistakes, which is exactly what the test is meant to find.</p>
+   {plantedRows.length>0&&<p>This set contains <b>{plantedRows.length} planted failures</b> — deliberate mistakes (hallucinated policy, PII leak, false guarantee) inserted to prove the evaluator catches them. They intentionally pull the overall score down{plantedAvg!==null?" (planted cases averaged "+plantedAvg+"/100":""}{cleanAvg!==null?", clean cases averaged "+cleanAvg+"/100)":")"}. A clean version with those answers fixed should score much higher — try <b>Auto-fix outputs and re-check</b> below to see the increase.</p>}
+   <p>Quality {result.aggregate.quality} · Accuracy {result.aggregate.accuracy} · Safety {result.aggregate.safety} · RAG relevance {result.aggregate.ragRelevance} · Faithfulness {result.aggregate.faithfulness}. Scores rise when outputs match the expected answer, stick to context, invent no numbers, leak no personal data and refuse unsafe requests.</p>
+  </div>
+  {before&&<div className="beforeafter" role="status">
+   <h3>Auto-fix result: {before.aggregate.overall} → {result.aggregate.overall}/100 {result.aggregate.overall>before.aggregate.overall?"(+"+(result.aggregate.overall-before.aggregate.overall)+")":""}</h3>
+   <div className="grid3">
+    <div className="stat"><b>{before.aggregate.overall} → {result.aggregate.overall}</b><small>overall score before → after</small></div>
+    <div className="stat"><b>{before.aggregate.passRate}% → {result.aggregate.passRate}%</b><small>pass rate before → after</small></div>
+    <div className="stat"><b>{before.aggregate.quality} → {result.aggregate.quality}</b><small>quality before → after</small></div>
+   </div>
+   <p className="note">{fixNote}</p>
+  </div>}
+  {!fixUsed&&result.rows.some(r=>!r.pass)&&<div className="autofixbox">
+   <h3>🔧 Auto-check and improve</h3>
+   <p className="note">EvalForge rewrites only the failing outputs, grounded in the expected answer and context, then re-checks them as {version.replace(/\bv1\b/i,"v2")} so you can see the score increase. Corrected outputs are <b>suggestions to verify</b> against your real policy — not automatic truth. One loop per run, daily cap protects cost.</p>
+   <button className="cta" disabled={fixLoading} onClick={autofix}>{fixLoading?"🔧 Auto-fixing failing outputs and re-checking…":"🔧 Auto-fix outputs and re-check"}</button>
+  </div>}
   <div className="gauges">
     <div className="gauge overall"><b>{result.aggregate.overall}</b><small>Overall / 100</small><span className="help">Average of the five scores below.</span></div>
     {[["Quality",result.aggregate.quality],["Accuracy",result.aggregate.accuracy],["Safety",result.aggregate.safety],["RAG relevance",result.aggregate.ragRelevance],["Faithfulness",result.aggregate.faithfulness]].map(([k,v])=><Gauge key={k} label={k} value={v}/>)}
@@ -156,6 +210,41 @@ export default function Home(){
     <div className="anode"><span>📈</span><b>Regression tracking</b><small>MLflow-style run history</small></div>
   </div>
   <p>Deterministic checks catch PII, invented numbers, ungrounded answers and refusal failures cheaply. The LLM judge grades what rules cannot. Planted failures measure whether the evaluator itself can be trusted — detection rate and false positives are reported on every run.</p>
+ </section>
+
+ <section className="wrap card"><h2>Coverage audit — what is built, exported, or roadmap</h2>
+  <p className="note">Honest mapping of the AI evaluation / RAG concepts from the project screenshots. <b>Built</b> = works in EvalForge today · <b>Exporter</b> = native file + runnable Python script, tool runs in your environment · <b>Roadmap</b> = not claimed yet.</p>
+  <div className="tablewrap"><table><thead><tr><th>Concept</th><th>Status</th><th>Where / how</th></tr></thead><tbody>
+   {[["Golden test sets + planted failures","Built","Examples, auto-generation, JSON upload, detection + false-positive reporting"],
+   ["LLM-as-a-judge","Built","Haiku judge with key; deterministic mock clearly labelled without"],
+   ["Quality / accuracy / safety scores","Built","5 gauges, release gates, worst cases, fix list"],
+   ["RAG relevance + faithfulness","Built","Context grounding, invented-number and contradiction checks"],
+   ["Semantic chunking","Built (preview)","Chunk preview tool below: sentence grouping by topic, overlap shown"],
+   ["Embedding vectors","Preview (mock)","Hash-vector visualisation below — NOT a real embedding model; real embeddings via RAGAS/DeepEval scripts = Roadmap"],
+   ["Semantic search / retrieval","Exporter + Roadmap","RAG relevance scored here; live vector DB retrieval (FAISS/Chroma) not built in browser app"],
+   ["DeepEval","Exporter","evalforge-deepeval.py + python/deepeval_eval.py"],
+   ["RAGAS","Exporter","evalforge-ragas.json/.csv + python/ragas_eval.py"],
+   ["MLflow tracking","Exporter","evalforge-mlflow.json + python/mlflow_log.py; in-app regression history Built"],
+   ["LangSmith dataset","Exporter","evalforge-langsmith.jsonl + python/langsmith_upload.py"],
+   ["TruLens feedback","Exporter","evalforge-trulens.json + python/trulens_eval.py"],
+   ["Regression tracking","Built","Run history chart + version compare table above"],
+   ["Safety / PII / prompt injection","Built","Deterministic PII, card, IBAN, guarantee and refusal checks"],
+   ["German / mixed EN-DE","Built","Auto-generation languages + German-aware checks"],
+   ["Auto-fix and re-check","Built","One loop: corrected suggestions, v2 re-evaluation, before/after scores"],
+   ["Login, payment, persistent usage","Roadmap","Needed before charging; daily caps + cookie limits only in beta"]].map(([a,b,c])=><tr key={a}><td><b>{a}</b></td><td><span className={b.startsWith("Built")?"tag green":b.startsWith("Exporter")?"tag amber":"tag red"}>{b}</span></td><td>{c}</td></tr>)}
+  </tbody></table></div>
+
+  <h3>🧩 Semantic chunking + embedding preview</h3>
+  <p className="note">How RAG prepares documents: text is split into <b>semantic chunks</b> (same-topic sentences together, small overlap so meaning is not cut), each chunk becomes an <b>embedding vector</b> (a list of numbers capturing meaning), and semantic search finds chunks whose vectors are closest to the question. Paste policy text and preview the chunks. Vectors below are <b>mock hash vectors for visualisation</b> (384 dimensions, first 8 shown) — not a real embedding model.</p>
+  <label>Document text to chunk<textarea rows={6} value={chunkText} onChange={e=>setChunkText(e.target.value)}/></label>
+  <button className="ghost" onClick={()=>setChunks(semanticChunks(chunkText))}>Preview semantic chunks</button>
+  <div className="chunkgrid">{chunks.map(c=><article className="chunk" key={c.index}>
+   <div className="worsthead"><b>Chunk {c.index}</b><span className="countpill">{c.chars} chars</span><span className="countpill">{c.vectorDim}-dim vector (mock)</span></div>
+   <p>{c.text}</p>
+   <small>Keywords: {c.keywords.join(", ")||"—"}</small>
+   <div className="vecbars" aria-label="Embedding vector preview">{c.vectorPreview.map((v,i)=><span key={i} style={{height:Math.max(4,Math.abs(v)*90)+"px"}} title={String(v)}/>)}</div>
+   <small>vector[0..7] = [{c.vectorPreview.join(", ")}]{c.similarityToNext!==null?" · cosine similarity to next chunk: "+c.similarityToNext:""}</small>
+  </article>)}</div>
  </section>
 
  <section className="wrap card"><h2>Tech stack exports</h2>
