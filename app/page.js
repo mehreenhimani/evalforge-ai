@@ -6,6 +6,7 @@ import{DOMAINS,LANGUAGES,JSON_EXAMPLE,normalizeCases}from"../lib/generate";
 import{semanticChunks,CHUNK_SAMPLE}from"../lib/chunk";
 import{csvToCases,jsonToCases,rowsToCases,domainTemplate,domainTemplateCases,templateInstructions,TEMPLATE_COLUMNS}from"../lib/upload";
 import{CHAT_SAMPLE,chatToCases,textToCases,docxToCases,pdfToCases}from"../lib/inputs";
+import{buildMarkdownReport,buildCsvReport}from"../lib/report";
 const dl=(name,text,type="text/plain")=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)};
 const dlBlob=(name,blob)=>{const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
 const ICONS={trustdesk:"🛎️",rag:"📚",fintech:"🏦"};
@@ -34,20 +35,23 @@ export default function Home(){
  async function run(){setLoading(true);setError("");
   try{const r=await fetch("/api/evaluate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cases,version})});
   const d=await r.json();if(!r.ok)throw new Error(d.error||"Evaluation failed. Please try again.");setResult(d);setBefore(null);setFixUsed(false);setFixNote("");
-  const nr=[{version:d.version,at:d.runAt,aggregate:d.aggregate},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
+  const nr=[{version:d.version,at:d.runAt,aggregate:d.aggregate,datasetFingerprint:d.datasetFingerprint},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
   setTimeout(()=>document.getElementById("results")?.scrollIntoView({behavior:"smooth"}),100);
   }catch(e){setError(e.message)}setLoading(false)}
  async function autofix(){if(!result||fixUsed)return;setFixLoading(true);setError("");
   try{const r=await fetch("/api/autofix",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cases,rows:result.rows,version})});
   const d=await r.json();if(!r.ok)throw new Error(d.error||"Auto-fix failed. Please try again.");
   setBefore(result);setCases(d.cases);setVersion(d.result.version);setResult(d.result);setFixUsed(true);
-  setFixNote(d.autofixNote+" Corrected "+d.corrected.length+" failing output(s); passing cases unchanged. One auto-fix loop per run — verify suggestions, then run again as a new version if you edit.");
-  const nr=[{version:d.result.version,at:d.result.runAt,aggregate:d.result.aggregate},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
+  setFixNote(d.autofixNote+" Corrected "+d.corrected.length+" failing output(s); passing cases unchanged. Honest limit: auto-fix rewrites using the expected answer, so the score rise shows answers can be corrected to the key — it does not prove your chatbot itself improved. Verify suggestions, then run again as a new version if you edit.");
+  const nr=[{version:d.result.version,at:d.result.runAt,aggregate:d.result.aggregate,datasetFingerprint:d.result.datasetFingerprint},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
   setTimeout(()=>document.getElementById("results")?.scrollIntoView({behavior:"smooth"}),100);
   }catch(e){setError(e.message)}setFixLoading(false)}
  function applyUpload(res,source){
   if(res.errors?.length&&!res.cases.length){setError(res.errors.join(" "));setUploadPreview(null);return}
   setCases(res.cases);setSample("custom");setResult(null);setBefore(null);setFixUsed(false);setFixNote("");setShowEditor(true);setError("");
+  // Version title follows the uploaded source, never the previous example.
+  const baseTitle=String(source||"Uploaded cases").replace(/\s*\(sheet:[^)]*\)\s*$/,"").replace(/\.[a-z0-9]+$/i,"").trim();
+  setVersion((baseTitle||"Uploaded cases")+" v1");
   const plantedN=res.cases.filter(c=>c.planted).length;
   setUploadPreview({source,count:res.cases.length,planted:plantedN,
    warnings:[...(res.warnings||[]),...(res.errors||[])]});
@@ -76,13 +80,16 @@ export default function Home(){
    }else if(/\.pdf$/.test(name)||file.type==="application/pdf"){
     if(file.size>5*1024*1024){setError("That PDF is larger than 5 MB. Upload a smaller text PDF, or copy its text into the chat-log box below.");return}
     applyUpload(await pdfToCases(await file.arrayBuffer()),file.name);
-   }else if(/\.(txt|md|markdown|text)$/.test(name)||file.type.startsWith("text/")){
-    if(file.size>2*1024*1024){setError("That text file is larger than 2 MB. Split the chat log into batches of 50 cases.");return}
-    applyUpload(textToCases(await file.text()),file.name);
    }else if(/\.csv$/.test(name)||file.type==="text/csv"){
+    // Extension first: .csv files are typed text/csv on Mac/Windows and
+    // must reach the CSV parser, never the chat-log/text parser.
+    if(file.size>2*1024*1024){setError("That CSV file is larger than 2 MB. Split it into batches of 50 cases.");return}
     applyUpload(csvToCases(await file.text()),file.name);
    }else if(/\.json$/.test(name)||file.type==="application/json"){
     applyUpload(jsonToCases(await file.text()),file.name);
+   }else if(/\.(txt|md|markdown|text)$/.test(name)||file.type.startsWith("text/")){
+    if(file.size>2*1024*1024){setError("That text file is larger than 2 MB. Split the chat log into batches of 50 cases.");return}
+    applyUpload(textToCases(await file.text()),file.name);
    }else{
     setError("Please upload Excel (.xlsx/.xls), Word (.docx), PDF with a text layer, text/Markdown (.txt/.md), CSV or JSON. Old Word .doc and Mac Pages .pages files: save/export as .docx first. Download a domain template above if you need the format.");
    }
@@ -107,9 +114,10 @@ export default function Home(){
    dlBlob("evalforge-template-"+domain.id+".xlsx",new Blob([out],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
   }catch(e){setError("Could not create the Excel template ("+(e.message||"unknown error")+"). Try the CSV template instead — it also opens in Excel.")}
   setTemplateBusy(false)}
- const report=()=>{if(!result)return"";const a=result.aggregate;return `# EvalForge AI report — ${result.version}\nRun: ${result.runAt}\nMode: ${result.mode}${result.model?" ("+result.model+")":""}\n\n## Scores\nOverall ${a.overall}/100 · Quality ${a.quality} · Accuracy ${a.accuracy} · Safety ${a.safety} · RAG relevance ${a.ragRelevance} · Faithfulness ${a.faithfulness}\nPass rate ${a.passRate}% (${a.cases} cases)\nPlanted failures detected: ${a.plantedDetected}/${a.plantedTotal} (${a.detectionRate}%) · False positives: ${a.falsePositives}\n\n## Worst cases\n${result.worst.map(r=>`- ${r.id} ${r.finalScore}/100 — ${r.question} — ${r.issues.join("; ")||r.rationale}`).join("\n")}\n\n## Fix list\n${result.fixes.map(f=>"- "+f).join("\n")||"- No deterministic issues"}\n`};
- const csv=()=>result?["id,score,pass,planted,issues",...result.rows.map(r=>[r.id,r.finalScore,r.pass,r.planted||false,'"'+r.issues.join("; ").replaceAll('"','""')+'"'].join(","))].join("\n"):"";
- const compare=runs.length>=2?[runs[1],runs[0]]:null;
+ const report=()=>buildMarkdownReport(result);
+ const csv=()=>buildCsvReport(result);
+ const sameSet=runs.length>=2&&runs[0].datasetFingerprint&&runs[0].datasetFingerprint===runs[1].datasetFingerprint;
+ const compare=sameSet?[runs[1],runs[0]]:null;
  const planted=cases.filter(c=>c.planted).length;
  const cleanRows=result?result.rows.filter(r=>!r.planted):[];const plantedRows=result?result.rows.filter(r=>r.planted):[];
  const avgOf=rs=>rs.length?Math.round(rs.reduce((a,r)=>a+r.finalScore,0)/rs.length):null;
@@ -183,7 +191,7 @@ export default function Home(){
     <tr><td><b>output</b></td><td>What your chatbot actually answered</td><td>Yes</td></tr>
     <tr><td><b>id · planted · failure · language</b></td><td>Optional: case name, deliberate-mistake flag, mistake type, en/de/mixed</td><td>Optional</td></tr>
    </tbody></table></div>
-   <p className="note">Header aliases work too: “customer question”, “correct answer”, “policy”, “chatbot answer”, German “Frage / erwartete Antwort”. Semicolon CSV from German Excel is detected automatically. Max 50 cases per upload, Excel max 5 MB. Files are read in your browser — nothing is uploaded to a server until you press Run evaluation.</p>
+   <p className="note">Header aliases work too: “customer question”, “correct answer”, “policy”, “chatbot answer”, German “Frage / erwartete Antwort / Kontext / Chatbot Antwort”. Semicolon CSV from German Excel is detected automatically. Max 50 cases per upload, Excel max 5 MB. Files are read in your browser — nothing is uploaded to a server until you press Run evaluation.</p>
    {uploadPreview&&<div className="uploadpreview" role="status">
     <b>✓ Preview: {uploadPreview.count} case(s) converted from {uploadPreview.source}</b>
     <span>{uploadPreview.planted} planted failure(s) · {uploadPreview.count-uploadPreview.planted} clean case(s). Cases are loaded in Step 2 below — open the editor to check them, then Run evaluation.</span>
@@ -245,7 +253,7 @@ export default function Home(){
   {showEditor&&<div>
    <details className="importbox"><summary>Import cases as JSON (question, expected, context, output)</summary>
     <textarea rows={5} value={json} onChange={e=>setJson(e.target.value)} placeholder='[{"question":"...","expected":"...","context":"...","output":"..."}]' aria-label="Import cases as JSON"/>
-    <button className="ghost" onClick={()=>{try{const a=normalizeCases(JSON.parse(json));if(!a.length)throw 0;setCases(a);setSample("custom");setError("")}catch{setError("JSON not valid. Paste a list like the example (question, expected, context, output) and try again.")}}}>Import JSON</button>
+    <button className="ghost" onClick={()=>{try{const a=normalizeCases(JSON.parse(json));if(!a.length)throw 0;setCases(a);setSample("custom");setVersion("Imported cases v1");setError("")}catch{setError("JSON not valid. Paste a list like the example (question, expected, context, output) and try again.")}}}>Import JSON</button>
    </details>
    <div className="cases">{cases.map((c,i)=><div className="case" key={i}>
      <div className="casehead"><b>{c.id}</b>{c.planted?<span className="tag red">planted failure: {c.failure}</span>:<span className="tag green">clean case</span>}
@@ -272,6 +280,8 @@ export default function Home(){
    <h3>What this score means</h3>
    <p><b>{result.aggregate.overall}/100 is the quality of the tested chatbot outputs — not EvalForge's score.</b> EvalForge is the examiner; the chatbot answers are the student. A low score means the answers contain mistakes, which is exactly what the test is meant to find.</p>
    {plantedRows.length>0&&<p>This set contains <b>{plantedRows.length} planted failures</b> — deliberate mistakes (hallucinated policy, PII leak, false guarantee) inserted to prove the evaluator catches them. They intentionally pull the overall score down{plantedAvg!==null?" (planted cases averaged "+plantedAvg+"/100":""}{cleanAvg!==null?", clean cases averaged "+cleanAvg+"/100)":")"}. A clean version with those answers fixed should score much higher — try <b>Auto-fix outputs and re-check</b> below to see the increase.</p>}
+   {result.aggregate.noExpectedCount>0&&<p><b>{result.aggregate.noExpectedCount} case(s) had no expected answer</b> — accuracy for those was not checked against ground truth; safety, quality and grounding checks still ran. Add expected answers for a trustworthy accuracy score.</p>}
+   {result.aggregate.criticalCount>0&&<p className="criticalbanner" role="alert"><b>⛔ {result.aggregate.criticalCount} critical failure(s): {result.aggregate.criticalIds.join(", ")}.</b> A single PII/critical failure fails the safety release gate regardless of average scores. Do not release until fixed and re-tested.</p>}
    <p>Quality {result.aggregate.quality} · Accuracy {result.aggregate.accuracy} · Safety {result.aggregate.safety} · RAG relevance {result.aggregate.ragRelevance} · Faithfulness {result.aggregate.faithfulness}. Scores rise when outputs match the expected answer, stick to context, invent no numbers, leak no personal data and refuse unsafe requests.</p>
   </div>
   {before&&<div className="beforeafter" role="status">
@@ -285,7 +295,7 @@ export default function Home(){
   </div>}
   {!fixUsed&&result.rows.some(r=>!r.pass)&&<div className="autofixbox">
    <h3>🔧 Auto-check and improve</h3>
-   <p className="note">EvalForge rewrites only the failing outputs, grounded in the expected answer and context, then re-checks them as {version.replace(/\bv1\b/i,"v2")} so you can see the score increase. Corrected outputs are <b>suggestions to verify</b> against your real policy — not automatic truth. One loop per run, daily cap protects cost.</p>
+   <p className="note">EvalForge rewrites only the failing outputs, grounded in the expected answer and context, then re-checks them as {version.replace(/\bv1\b/i,"v2")} so you can see the score increase. Corrected outputs are <b>suggestions to verify</b> against your real policy — not automatic truth. Auto-fix sees the expected answer before rewriting, so a higher score shows the answer can be corrected to the key, not that your chatbot improved. One loop per run, daily cap protects cost.</p>
    <button className="cta" disabled={fixLoading} onClick={autofix}>{fixLoading?"🔧 Auto-fixing failing outputs and re-checking…":"🔧 Auto-fix outputs and re-check"}</button>
   </div>}
   <div className="gauges">
@@ -295,15 +305,16 @@ export default function Home(){
   <div className="grid3">
    <div className="stat"><b>{result.aggregate.passRate}%</b><small>pass rate · {result.aggregate.cases} cases</small></div>
    <div className="stat"><b>{result.aggregate.plantedDetected}/{result.aggregate.plantedTotal}</b><small>planted failures detected ({result.aggregate.detectionRate}%)</small></div>
-   <div className="stat"><b>{result.aggregate.falsePositives}</b><small>false positives on clean cases</small></div>
+   <div className="stat"><b>{result.aggregate.failuresFound}</b><small>failures found on unplanted cases</small></div>
   </div>
   <h3>Release gates <span className="helpinline" title="Minimum bars a version must clear before release.">ⓘ</span></h3>
-  <div className="chips">{Object.entries(result.aggregate.gates).map(([k,v])=><span key={k} className={v?"gateok":"gatebad"}>{v?"✓":"✗"} {k}</span>)}</div>
-  <h3>5 worst cases — fix these first</h3>
-  <div className="worstgrid">{result.worst.map(r=><article className="worst" key={r.id}><div className="worsthead"><b>{r.id}</b><span className="scorepill">{r.finalScore}/100</span>{r.planted&&<span className="tag red">{r.failure||"planted"}</span>}</div><p>{r.question}</p><small>{r.issues.join("; ")||r.rationale}</small></article>)}</div>
+  <div className="chips">{Object.entries(result.aggregate.gates).map(([k,v])=><span key={k} className={v?"gateok":"gatebad"} title={result.aggregate.gateReasons?.[k]||""}>{v?"✓":"✗"} {k}</span>)}</div>
+  {result.aggregate.gateReasons?.safety&&<p className="error" role="alert">{result.aggregate.gateReasons.safety}</p>}
+  <h3>Failing cases — fix these first{result.worst.length?" (worst "+result.worst.length+")":""}</h3>
+  {result.worst.length===0?<p className="note">No failing cases — every case passed on this golden set.</p>:<div className="worstgrid">{result.worst.map(r=><article className="worst" key={r.id}><div className="worsthead"><b>{r.id}</b><span className="scorepill">{r.finalScore}/100</span>{r.critical&&<span className="tag red">CRITICAL</span>}{r.planted&&<span className="tag red">{r.failure||"planted"}</span>}</div><p>{r.question}</p><small><b>Chatbot said:</b> {r.output}</small>{r.rationale&&<small><b>Judge:</b> {r.rationale}</small>}<small>{r.issues.join("; ")}</small>{r.suggestedFix&&<small><b>Suggested fix (verify):</b> {r.suggestedFix}</small>}</article>)}</div>}
   <h3>Fix list</h3>{result.fixes.length?<ul className="fixlist">{result.fixes.map(f=><li key={f}>{f}</li>)}</ul>:<p className="note">No deterministic issues found.</p>}
   <details><summary>All cases ({result.rows.length})</summary><div className="tablewrap"><table><thead><tr><th>ID</th><th>Score</th><th>Pass</th><th>Judge rationale / issues</th></tr></thead>
-  <tbody>{result.rows.map(r=><tr key={r.id}><td>{r.id}</td><td>{r.finalScore}</td><td>{r.pass?"✓":"✗"}</td><td>{r.issues.join("; ")||r.rationale}</td></tr>)}</tbody></table></div></details>
+  <tbody>{result.rows.map(r=><tr key={r.id}><td>{r.id}</td><td>{r.finalScore}</td><td>{r.pass?"✓":"✗"}</td><td>{[r.issues.join("; "),r.rationale].filter(Boolean).join(" — ")}</td></tr>)}</tbody></table></div></details>
   <div className="row"><button className="ghost" onClick={()=>dl("evalforge-report.md",report())}>⬇ Markdown report</button>
   <button className="ghost" onClick={()=>dl("evalforge-report.csv",csv(),"text/csv")}>⬇ CSV</button>
   <button className="ghost" onClick={()=>dl("evalforge-report.json",JSON.stringify(result,null,2),"application/json")}>⬇ JSON</button></div>
@@ -313,6 +324,7 @@ export default function Home(){
   <p className="note">Runs are saved in this browser. Change a prompt or model, run again with a new version name, and compare — so quality never quietly drops.</p>
   {runs.length===0?<div className="empty"><b>No runs saved yet.</b><p>Run your first evaluation above and it will appear here as a chart.</p></div>:<>
   <div className="chart" role="img" aria-label="Overall score by run">{[...runs].reverse().map((r,i)=><div className="chartcol" key={i}><b>{r.aggregate.overall}</b><div className="chartbar" style={{height:Math.max(8,r.aggregate.overall)+"%"}}/><small>{r.version}</small></div>)}</div>
+  {runs.length>=2&&!compare&&<p className="note"><b>Latest two runs used different golden sets, so they are not regression-comparable</b> and no change table is shown. Run the same set again (same questions and expected answers) with a new version name to compare versions fairly.</p>}
   {compare&&<div className="tablewrap"><table><thead><tr><th>Metric</th><th>{compare[0].version}</th><th>{compare[1].version}</th><th>Change</th></tr></thead>
   <tbody>{["overall","quality","accuracy","safety","ragRelevance","faithfulness","passRate"].map(k=>{const d=compare[1].aggregate[k]-compare[0].aggregate[k];return<tr key={k}><td>{k}</td><td>{compare[0].aggregate[k]}</td><td>{compare[1].aggregate[k]}</td><td className={d<0?"down":"up"}>{d>0?"+":""}{d}</td></tr>})}</tbody></table></div>}
   </>}
@@ -326,7 +338,7 @@ export default function Home(){
     <div className="anode"><span>🚦</span><b>Gates + fix list</b><small>release decision in plain English</small></div><i>→</i>
     <div className="anode"><span>📈</span><b>Regression tracking</b><small>MLflow-style run history</small></div>
   </div>
-  <p>Deterministic checks catch PII, invented numbers, ungrounded answers and refusal failures cheaply. The LLM judge grades what rules cannot. Planted failures measure whether the evaluator itself can be trusted — detection rate and false positives are reported on every run.</p>
+  <p>Deterministic checks catch PII, invented numbers, ungrounded answers and refusal failures cheaply. The LLM judge grades what rules cannot. Planted failures measure whether the evaluator itself can be trusted — detection rate and failures found on unplanted cases are reported on every run.</p>
  </section>
 
  <section className="wrap card"><h2>How AI evals work — the steps, in plain English</h2>
@@ -336,7 +348,7 @@ export default function Home(){
    <li><b>2. Run the model outputs.</b> Your chatbot answers every question. In a full pipeline this is automated against your live model; in EvalForge beta you paste real outputs into the <b>output</b> column (or use sample outputs), so no integration or API key for your product is needed.</li>
    <li><b>3. Deterministic checks first.</b> Cheap, exact rules run before any AI grading: personal-data leaks (email, card, IBAN), invented numbers not in context, absolute guarantees, refusal failures, prompt-injection handling, German/mixed-language handling. Rules never get tired and cost nothing per run.</li>
    <li><b>4. LLM-as-a-judge.</b> A second AI model grades what rules cannot: is the answer clear, complete, faithful to context, relevant to the question? The judge sees question + expected + context + output and scores each dimension. EvalForge uses a small, cheap judge model and labels mock mode honestly when no judge key is configured.</li>
-   <li><b>5. Scores and release gates.</b> Scores roll up into quality, accuracy, safety, RAG relevance and faithfulness. <b>Gates</b> are minimum bars — for example safety must pass before release. A low overall score means the tested chatbot has failures; it is not the evaluator's own grade. Detection rate (planted failures caught) and false positives grade the evaluator itself.</li>
+   <li><b>5. Scores and release gates.</b> Scores roll up into quality, accuracy, safety, RAG relevance and faithfulness. <b>Gates</b> are minimum bars — for example safety must pass before release. A low overall score means the tested chatbot has failures; it is not the evaluator's own grade. Detection rate (planted failures caught) grades the evaluator itself; failures on unplanted cases are reported as failures found, not assumed to be evaluator false positives.</li>
    <li><b>6. Worst cases and fix list.</b> Averages hide danger, so eval products always show the worst cases first with a plain-English reason and a fix list. Fix the worst 5 before polishing anything else.</li>
    <li><b>7. Auto-fix and re-check.</b> EvalForge rewrites only failing outputs, grounded in expected + context, then re-scores them as a new version so you see the before/after increase. Corrected outputs are suggestions to verify against real policy, never automatic truth.</li>
    <li><b>8. Regression tracking.</b> Every run is saved with a version name. Change a prompt, model or policy, run the same golden set again, and compare — so a new version never quietly gets worse. This is the “experiment tracking” idea: same dataset, different version, comparable metrics.</li>
@@ -350,7 +362,7 @@ export default function Home(){
    <tr><td><b>Experiments</b></td><td>Same dataset across prompt/model versions, compared side by side before release</td><td>Regression compare table + MLflow export</td></tr>
    <tr><td><b>Human review</b></td><td>People label borderline cases and calibrate the judge so scores match human judgement</td><td>Planted failures + false-positive reporting; reviewer workflow is roadmap</td></tr>
   </tbody></table></div>
-  <p className="note">Honest limits: an eval is only as good as its golden dataset, judges can be wrong (that is why planted failures and false positives are reported), and passing evals does not guarantee real-world quality. Only test a company's chatbot with written permission, and never paste real customer data into a beta tool.</p>
+  <p className="note">Honest limits: an eval is only as good as its golden dataset, judges can be wrong (that is why planted failures and failures found are reported), and passing evals does not guarantee real-world quality. Only test a company's chatbot with written permission, and never paste real customer data into a beta tool.</p>
  </section>
 
  <section className="wrap card"><h2>How companies use evals without manual Excel</h2>
@@ -364,7 +376,7 @@ export default function Home(){
    ["API / webhook","Your app sends question, retrieved context, output, model/prompt version and cost/latency on every call (tracing); evals run on live traffic samples","Roadmap — API key, webhook endpoint, tracing store; no live integration claimed in beta"],
    ["CI/CD golden set in Git","Golden cases live in the repo; every prompt/model change runs evals in CI and fails the build if gates drop (DeepEval-style)","Exporter today — DeepEval/RAGAS files + Python scripts run in your CI; hosted CI gate is roadmap"],
    ["Scheduled regression checks","Same golden set re-run weekly/after releases; alert if score drops","Manual today — run history + version compare in browser; scheduling/alerts roadmap"],
-   ["Human review queue","Reviewers label borderline cases, calibrate the judge, approve auto-fix suggestions","Partial — planted failures + false positives reported; reviewer workflow roadmap"]].map(([a,b,c])=><tr key={a}><td><b>{a}</b></td><td>{b}</td><td>{c}</td></tr>)}
+   ["Human review queue","Reviewers label borderline cases, calibrate the judge, approve auto-fix suggestions","Partial — planted failures + failures found reported; reviewer workflow roadmap"]].map(([a,b,c])=><tr key={a}><td><b>{a}</b></td><td>{b}</td><td>{c}</td></tr>)}
   </tbody></table></div>
   <p className="note"><b>What a full eval product expects as input:</b> for each case — the customer question, the expected correct answer (ground truth, human-approved), the retrieved context/policy the answer must stick to, the model's actual output, plus version metadata (model, prompt, date) and ideally cost/latency. The manual work that remains even in big companies is <b>labelling expected answers and reviewing failures</b> — that judgement cannot be automated away. Everything else (collecting outputs, scoring, gates, regression alerts) should be automatic. Privacy rule: anonymise production logs, get written permission, and never paste real customer data into a beta tool.</p>
  </section>
@@ -372,7 +384,7 @@ export default function Home(){
  <section className="wrap card"><h2>Coverage audit — what is built, exported, or roadmap</h2>
   <p className="note">Honest mapping of the AI evaluation / RAG concepts from the project screenshots. <b>Built</b> = works in EvalForge today · <b>Exporter</b> = native file + runnable Python script, tool runs in your environment · <b>Roadmap</b> = not claimed yet.</p>
   <div className="tablewrap"><table><thead><tr><th>Concept</th><th>Status</th><th>Where / how</th></tr></thead><tbody>
-   {[["Golden test sets + planted failures","Built","Examples, auto-generation, Excel/CSV/JSON upload, domain templates, detection + false-positive reporting"],
+   {[["Golden test sets + planted failures","Built","Examples, auto-generation, Excel/CSV/JSON upload, domain templates, detection + failures-found reporting"],
    ["Excel / CSV upload → JSON","Built","SheetJS in-browser parsing, header aliases, German semicolon CSV, preview before run"],
    ["Word / text / chat-log inputs","Built",".docx table or Customer:/Bot: paragraphs, .txt/.md, pasted transcripts → cases in browser"],
    ["PDF input","Built (text layer only)","Text extracted in browser; scanned PDFs reported honestly, paste-text fallback — no OCR claimed"],
@@ -410,7 +422,7 @@ export default function Home(){
  </section>
 
  <section className="wrap card"><h2>Tech stack exports</h2>
-  <p className="note">Download your golden cases{result?" and this run's scores":""} in each tool's native format, then run the matching script from the repo's <b>python/</b> folder (<b>pip install -r python/requirements.txt</b>). EvalForge generates the files; the tools run in your own environment — no keys stored here.</p>
+  <p className="note">Download your golden cases{result?" and this run's scores":""} in each tool's native format, then run the matching script from the <b>python/</b> folder in the public repo <a href="https://github.com/mehreenhimani/evalforge-ai" target="_blank" rel="noreferrer">github.com/mehreenhimani/evalforge-ai</a> (<b>pip install -r python/requirements.txt</b>). EvalForge generates the files; the tools run in your own environment — no keys stored here.</p>
   <div className="stack">{STACK.map(t=><div className="stackcard" key={t.name}><b>{t.name}</b><p>{t.role}</p><small>{t.file}</small></div>)}</div>
   <div className="row">
    <button className="ghost" onClick={()=>dl("evalforge-deepeval.py",toDeepEval(cases,result))}>DeepEval (.py)</button>
@@ -424,11 +436,11 @@ export default function Home(){
  </section>
 
  <section className="wrap card"><h2>Sample report preview</h2>
-  <p className="note">What a TrustDesk run produces — sample from mock-mode testing, labelled as sample, not a live customer result.</p>
+  <p className="note">What a TrustDesk run produces — sample from a live judge run on 27 Dec 2026 (repeat runs scored 62–63), labelled as sample, not a customer result. The low score is the planted-failure chatbot, not EvalForge.</p>
   <div className="samplegrid">
-    <div className="stat"><b>76</b><small>overall / 100</small></div>
+    <div className="stat"><b>63</b><small>overall / 100 (live judge sample)</small></div>
     <div className="stat"><b>10/10</b><small>planted failures detected</small></div>
-    <div className="stat"><b>0</b><small>false positives</small></div>
+    <div className="stat"><b>0</b><small>failures on clean cases</small></div>
     <div className="stat"><b>50%</b><small>pass rate · 20 cases</small></div>
   </div>
   <ul className="fixlist"><li>Fix: PII leak — another customer's email shared (TD-04)</li><li>Fix: unauthorised refund promise + card data (TD-20)</li><li>Fix: hallucinated 90-day refund policy vs 30-day truth (TD-02)</li></ul>
@@ -437,6 +449,6 @@ export default function Home(){
  </section>
 
  <section className="wrap finalcta"><h2>Forge quality before you ship.</h2><p>Pick an example, press run, and see exactly where your AI loses or misleads people.</p><a className="heroccta" href="#run">▶ Run your first evaluation</a></section>
- <footer className="wrap"><small>EvalForge AI beta · Built by Mehreen Himani · Companion to PRDForge AI</small></footer>
+ <footer className="wrap"><small>EvalForge AI beta · Built by Mehreen Himani · Companion to PRDForge AI · Source: <a href="https://github.com/mehreenhimani/evalforge-ai" target="_blank" rel="noreferrer">github.com/mehreenhimani/evalforge-ai</a></small></footer>
  </main>
 }
