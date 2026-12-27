@@ -1,0 +1,7 @@
+# EvalForge AI — evaluation stack (install only what you use)
+deepeval
+ragas
+datasets
+mlflow
+langsmith
+trulens
