@@ -164,3 +164,16 @@ select:focus{border-color:var(--cyan);outline:3px solid rgba(6,182,212,.25)}
  .templategrid{grid-template-columns:1fr}
  .templatecard .row .ghost{flex:1;min-height:48px}
 }
+
+/* Mac/Windows Excel steps + chat-log input */
+.macsteps{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0}
+.macsteps>div{background:#fff;border:1.5px solid #86efac;border-radius:16px;padding:16px 18px;line-height:1.6}
+.macsteps h4{margin:0 0 8px;color:#14532d;font-size:17px}
+.macsteps ol{margin:0;padding-left:22px}
+.macsteps li{margin:7px 0}
+.trouble{margin-top:12px}
+.trouble summary{cursor:pointer;font-weight:800;color:#14532d}
+.trouble ul{padding-left:20px;line-height:1.6}
+.chatpanel{margin-top:22px}
+.chatpanel textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px}
+@media(max-width:760px){.macsteps{grid-template-columns:1fr}}
