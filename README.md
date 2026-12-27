@@ -80,3 +80,30 @@ running the evaluation.
 - Template quality (deterministic checks, 27 Dec 2026): all 6 domains ×
   EN/DE/mixed = 10 cases each, 3/3 planted failures detected, 0 false
   positives, with and without policy notes.
+
+## What the score means + auto-fix and re-check
+The overall score is the quality of the **tested chatbot outputs**, not
+EvalForge's score. Sample sets contain planted failures (deliberate
+mistakes), so a first run intentionally scores lower (e.g. ~75-83 in mock
+mode); clean cases average much higher, shown in the "What this score
+means" panel. **Auto-fix outputs and re-check** (`POST /api/autofix`, one
+loop per run, `DAILY_AUTOFIX_CAP` falls back to `DAILY_EVAL_CAP`, default
+40) rewrites only failing outputs grounded in expected+context — Haiku
+when `ANTHROPIC_API_KEY` is set, deterministic template suggestions
+labelled mock otherwise — then re-evaluates as v2 with before/after
+scores. Corrected outputs are suggestions to verify, not automatic truth.
+Mock-mode measured 27 Dec 2026: TrustDesk 75→99, RAG 83→100, Fintech
+80→100, pass rate 50%→100% each; generated domain templates all improved
+(e.g. e-commerce mixed 82→96), detection 3/3, 0 false positives.
+
+## Sample JSON upload
+Step 1 has **Download sample JSON** and **Upload JSON** (file picker or
+drag & drop) with the format shown on the page and plain-English
+validation errors (not JSON, not a list, missing question/output).
+
+## Coverage audit + chunking/embedding preview
+The UI coverage table marks each concept Built / Exporter / Roadmap
+honestly. Semantic chunking preview groups same-topic sentences with
+overlap; embedding vectors shown are deterministic **mock hash vectors**
+(384-dim, first 8 shown) for visualisation, not a real embedding model.
+Real embeddings/retrieval remain roadmap / Python-stack territory.
