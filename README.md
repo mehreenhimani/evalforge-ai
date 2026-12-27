@@ -53,3 +53,30 @@ Without `ANTHROPIC_API_KEY`, mock mode runs deterministic checks only (labelled 
 ## Truthful CV line
 "Built EvalForge AI, a live-ready AI evaluation pipeline (golden sets, deterministic checks + LLM-as-a-judge, RAG faithfulness and safety gates, regression tracking, exports for DeepEval, RAGAS, MLflow, LangSmith and TruLens with runnable Python scripts) that detected 10/10 planted chatbot failures with 0 false positives in mock-mode testing."
 Update "live-ready" to "live" and add judge results only after deployment and a real judge run.
+
+## Create cases from my product (auto golden-case generation)
+Users do not need to know JSON. In **Step 1 → ✨ Create cases from my product**
+they enter product name, domain (e-commerce support, banking/fintech,
+healthcare, SaaS, travel, general), optional website URL, product
+description / policy notes, and language (English, German, mixed EN/DE).
+One click generates 10 golden cases (7 clean + 3 labelled planted failures)
+and fills the case editor. The user then edits expected answers to match real
+policies and replaces sample outputs with their chatbot's real answers before
+running the evaluation.
+
+- With `ANTHROPIC_API_KEY` configured, `POST /api/generate-cases` uses the
+  Haiku judge model (`ANTHROPIC_JUDGE_MODEL`) to generate cases from the
+  product details; on any generator failure it falls back to templates with
+  a clear note. Without a key it uses deterministic domain templates,
+  clearly labelled **Template mode (mock)** in the UI.
+- The website URL is validated (http/https, no credentials, no
+  localhost/private-IP hosts) and recorded as a reference only. It is
+  **never fetched server-side** (SSRF safety) — cases come from the
+  description/policy notes, and the UI says so.
+- Daily cap: `DAILY_GENERATE_CAP` (falls back to `DAILY_EVAL_CAP`, default 40).
+- JSON import accepts `question / expected / context / output`, plus aliases
+  `expectedAnswer`, `retrievedContext`, `modelOutput`. The UI shows a JSON
+  example with a copy button and plain-English field explanations.
+- Template quality (deterministic checks, 27 Dec 2026): all 6 domains ×
+  EN/DE/mixed = 10 cases each, 3/3 planted failures detected, 0 false
+  positives, with and without policy notes.
