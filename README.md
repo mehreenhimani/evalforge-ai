@@ -107,3 +107,37 @@ honestly. Semantic chunking preview groups same-topic sentences with
 overlap; embedding vectors shown are deterministic **mock hash vectors**
 (384-dim, first 8 shown) for visualisation, not a real embedding model.
 Real embeddings/retrieval remain roadmap / Python-stack territory.
+
+## Excel / CSV upload + domain templates (27 Dec 2026)
+Users keep test cases in Excel like a normal table — no JSON knowledge
+needed. Step 1 upload accepts **.xlsx / .xls / .csv / .json** (picker or
+drag & drop) and converts rows into golden-case JSON automatically in the
+browser (`lib/upload.js`; Excel binary parsing via SheetJS `xlsx`, loaded
+lazily only when an Excel file is chosen). Files are read client-side;
+nothing reaches a server until Run evaluation.
+
+- Columns: `question, expected, context, output` (+ optional `id, planted,
+  failure, language`). Header aliases work ("customer question", "correct
+  answer", "policy", "chatbot answer", German "Frage / erwartete
+  Antwort"), German semicolon CSV is auto-detected, quoted commas/newlines
+  are handled, instruction (`#`) rows are skipped, the best sheet is picked
+  in multi-sheet workbooks. Max 50 cases, Excel max 5 MB.
+- Plain-English errors (no question/output header, row missing a field,
+  wrong file type) and a preview (converted count, planted vs clean,
+  warnings) before running.
+- **Domain templates**: e-commerce, banking/fintech, healthcare, SaaS,
+  travel, general — each downloadable as CSV (opens in Excel, `#`
+  instruction lines on top) and JSON (`_instructions` + `cases`), with
+  5 example rows (4 clean + 1 planted failure). Templates upload back
+  unchanged (verified: all 6 domains × CSV/JSON parse to 5 cases,
+  1 planted, 0 errors; Excel round-trip via SheetJS verified).
+
+## How AI evals work (UI explainer)
+Plain-English section: 1) define golden dataset, 2) run model outputs,
+3) deterministic checks, 4) LLM-as-a-judge, 5) scores + release gates,
+6) worst cases + fix list, 7) auto-fix and re-check, 8) regression
+tracking, 9) export to DeepEval/RAGAS/MLflow/LangSmith/TruLens. Plus how
+eval products are generally built (datasets, judges/metrics, tracing,
+experiments, human review) mapped honestly to what EvalForge does today,
+with limits stated (golden-set quality, judge fallibility, permission,
+no real customer data in beta).
