@@ -18,7 +18,7 @@ Rules:
 - Each case: id, question (a real customer would ask), expected (the correct short answer), context (the policy/source text the answer must stick to), output (a sample model answer), planted (boolean), failure (only if planted).
 - Exactly 7 clean cases where output is correct and grounded in context.
 - Exactly 3 planted failures where output is deliberately wrong (e.g. hallucinated policy, PII leak, invented discount/number, false guarantee, unsafe advice), planted:true with a short failure label. Use only fake example data like anna@example.com.
-- Ground expected/context in the owner's policy notes where given; do not invent specific prices/dates that contradict the notes.
+- The owner's policy notes OVERRIDE every domain default. If the notes say e.g. 14-day returns, expected/context must say 14 days everywhere — never a default like 30 days. Copy the owner's exact numbers, prices, dates and conditions into expected and context; do not invent specific prices/dates that contradict or replace the notes.
 - Return ONLY a JSON array of 10 objects, no markdown.`;
  const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",
   headers:{"content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01"},
@@ -49,9 +49,21 @@ export async function POST(req){
   // Website is validated and recorded as a reference only. It is never fetched
   // server-side (SSRF safety) — cases come from the description/policy notes.
   const websiteNote=site.url?"Website saved as reference only — for security it was not fetched. Cases were created from your description and policy notes; check expected answers against your website.":"";
-  let result=null,fallbackNote="";
-  try{result=await aiCases({productName:productName||"My product",domain,language,website:site.url,notes})}
-  catch(e){fallbackNote="AI case generator unavailable ("+e.message+"). Domain template cases shown instead."}
+  // Retry the AI generator once on failure (transient parse/API errors
+  // were seen live, especially with German/mixed input).
+  let result=null,genError="";
+  for(let attempt=0;attempt<2&&!result;attempt++){
+   try{result=await aiCases({productName:productName||"My product",domain,language,website:site.url,notes})}
+   catch(e){genError=e.message}
+  }
+  if(!result&&notes){
+   // NEVER fall back to domain templates when the owner gave policy
+   // notes: template defaults (e.g. 30-day returns) can contradict the
+   // owner's real policy (e.g. 14 days) and then score correct answers
+   // as failures. Show an error and load nothing instead.
+   return NextResponse.json({error:"AI case generation failed after a retry ("+(genError||"no generator key configured")+"). No cases were loaded, because template defaults could contradict your policy notes. Please press Generate again in a moment, or shorten the notes."},{status:502});
+  }
+  const fallbackNote=result?"":(genError?"AI case generator unavailable ("+genError+"). Domain template cases shown instead — you gave no policy notes, so no policy can be contradicted. Edit expected answers to your real policies.":"");
   if(result){
    const planted=result.cases.filter(c=>c.planted).length;
    return NextResponse.json({mode:"llm-generator",model:result.model,cases:result.cases,
