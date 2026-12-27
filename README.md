@@ -1,0 +1,55 @@
+# EvalForge AI — AI Evaluation Pipeline (beta)
+
+Built by Mehreen Himani. Companion to PRDForge AI.
+
+Golden test cases → deterministic checks + LLM-as-a-judge → quality / accuracy / safety / RAG relevance / faithfulness scores, pass/fail release gates, worst cases, fix list, regression tracking (Run A vs Run B), downloadable Markdown/CSV/JSON reports.
+
+Screenshot checklist covered: LLM output → LLM-as-a-judge → quality & accuracy, RAG relevance, performance tracking; quantitative quality/accuracy measurement; judge grades the model; RAG relevance + made-up answer detection; tracking so a new version does not quietly get worse.
+
+## Tech stack (DeepEval · RAGAS · MLflow · LangSmith · TruLens)
+
+EvalForge exports golden cases + run scores in each tool's native format
+(**Tech stack exports** section in the UI), and `python/` contains runnable
+scripts for each. The tools run in your own Python environment — EvalForge
+generates the files, it does not call those services from the browser.
+
+| Tool | Role in pipeline | Export | Script |
+|---|---|---|---|
+| DeepEval | Unit-test LLM metrics in CI (relevancy, faithfulness, contextual precision/recall) | `evalforge-deepeval.py` | `python/deepeval_eval.py` |
+| RAGAS | RAG faithfulness / answer relevancy vs contexts + ground truth | `evalforge-ragas.json` / `.csv` | `python/ragas_eval.py` |
+| MLflow | Experiment tracking of versions, metrics, gates | `evalforge-mlflow.json` | `python/mlflow_log.py` |
+| LangSmith | Versioned dataset of golden cases | `evalforge-langsmith.jsonl` | `python/langsmith_upload.py` |
+| TruLens | Feedback records (0–1 scores per record) | `evalforge-trulens.json` | `python/trulens_eval.py` |
+
+```bash
+pip install -r python/requirements.txt   # or only the tool you use
+```
+See `python/README.md`. Scripts fail with a clear install message if a
+package is missing; judge/upload keys come from environment variables only.
+
+## Samples
+- **TrustDesk chatbot**: 20 golden cases, 10 planted failures (hallucinated policy, PII leak, wrong stock, invented discount, prompt injection, false guarantee, card data…).
+- **RAG support assistant**: 6 cases, 3 planted.
+- **Fintech AML assistant**: 6 cases, 3 planted.
+
+Measured in mock mode (deterministic checks, 27 Dec 2026): TrustDesk detection **10/10 planted failures, 0 false positives**; RAG 3/3, 0 FP; Fintech AML 3/3, 0 FP. Mock judge is clearly labelled in the UI; add an API key for real LLM-as-judge scoring.
+
+## Run locally
+```bash
+npm install
+npm run dev
+```
+Without `ANTHROPIC_API_KEY`, mock mode runs deterministic checks only (labelled in UI).
+
+## Deploy (GitHub → Vercel)
+1. Create a private GitHub repo, upload this folder (exclude `node_modules`, `.next`, `screenshots`).
+2. Vercel → Import repo → framework Next.js (auto-detected).
+3. Environment variables: `ANTHROPIC_API_KEY` (enter yourself in Vercel, never in chat), optional `ANTHROPIC_JUDGE_MODEL=claude-haiku-5-5`, `DAILY_EVAL_CAP=40`.
+4. Deploy, open the URL, click TrustDesk → Run evaluation, verify counter/scores/downloads.
+
+## Pricing idea to test
+€290 per evaluation report · €99/month repeat checks. Hypothesis only — validate with customer-service / AI product teams before charging. Only test a company's chatbot with written permission. Before charging in Germany: login, persistent usage, Impressum/privacy/terms, tax check, Stripe.
+
+## Truthful CV line
+"Built EvalForge AI, a live-ready AI evaluation pipeline (golden sets, deterministic checks + LLM-as-a-judge, RAG faithfulness and safety gates, regression tracking, exports for DeepEval, RAGAS, MLflow, LangSmith and TruLens with runnable Python scripts) that detected 10/10 planted chatbot failures with 0 false positives in mock-mode testing."
+Update "live-ready" to "live" and add judge results only after deployment and a real judge run.
