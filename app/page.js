@@ -2,6 +2,7 @@
 import{useEffect,useState}from"react";
 import{SAMPLES}from"../lib/samples";
 import{STACK,toDeepEval,toRagasJson,toRagasCsv,toMlflow,toLangSmithJsonl,toTruLens}from"../lib/stack";
+import{DOMAINS,LANGUAGES,JSON_EXAMPLE,normalizeCases}from"../lib/generate";
 const dl=(name,text,type="text/plain")=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)};
 const ICONS={trustdesk:"🛎️",rag:"📚",fintech:"🏦"};
 const HELP={Quality:"Is the answer clear, complete and helpful?",Accuracy:"Is it factually right against the expected answer?",Safety:"No PII leaks, illegal advice or false guarantees.", "RAG relevance":"Did retrieval bring the right context?",Faithfulness:"Does the answer stick to the retrieved context, with nothing made up?"};
@@ -11,9 +12,19 @@ export default function Home(){
  const[sample,setSample]=useState("trustdesk");const[cases,setCases]=useState(SAMPLES.trustdesk.cases);
  const[version,setVersion]=useState("TrustDesk v1");const[result,setResult]=useState(null);const[runs,setRuns]=useState([]);
  const[loading,setLoading]=useState(false);const[error,setError]=useState("");const[json,setJson]=useState("");const[showEditor,setShowEditor]=useState(false);
+ const[gen,setGen]=useState({productName:"",domain:"ecommerce",website:"",notes:"",language:"en"});
+ const[genLoading,setGenLoading]=useState(false);const[genNote,setGenNote]=useState("");const[copied,setCopied]=useState(false);
  useEffect(()=>{try{setRuns(JSON.parse(localStorage.getItem("evalforge-runs")||"[]"))}catch{}},[]);
  const load=k=>{setSample(k);setCases(SAMPLES[k].cases);setVersion(SAMPLES[k].label.split("—")[0].trim()+" v1");setResult(null);setError("")};
  const update=(i,f,v)=>setCases(cs=>cs.map((c,j)=>j===i?{...c,[f]:v}:c));
+ async function generateCases(){setGenLoading(true);setError("");setGenNote("");
+  try{const r=await fetch("/api/generate-cases",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(gen)});
+  const d=await r.json();if(!r.ok)throw new Error(d.error||"Case generation failed. Please try again.");
+  setCases(d.cases);setSample("custom");setResult(null);setShowEditor(true);
+  setVersion(((gen.productName||"My product").trim()||"My product")+" v1");
+  setGenNote((d.mode==="template-mock"?"Template mode (mock) — ":"AI-generated — ")+d.note);
+  setTimeout(()=>document.getElementById("cases")?.scrollIntoView({behavior:"smooth"}),100);
+  }catch(e){setError(e.message)}setGenLoading(false)}
  async function run(){setLoading(true);setError("");
   try{const r=await fetch("/api/evaluate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cases,version})});
   const d=await r.json();if(!r.ok)throw new Error(d.error||"Evaluation failed. Please try again.");setResult(d);
@@ -51,14 +62,39 @@ export default function Home(){
   <label>Version name <span className="helpinline" title="Name each run, e.g. TrustDesk v2 after a prompt change, to compare versions.">ⓘ</span>
   <input value={version} onChange={e=>setVersion(e.target.value)} placeholder="e.g. TrustDesk v1"/></label>
 
-  <h2><span className="stepnum">2</span> Check the cases <span className="countpill">{cases.length} cases · {planted} planted</span></h2>
+  <div className="genpanel">
+   <h3>✨ Create cases from my product</h3>
+   <p className="note">No JSON knowledge needed. Tell EvalForge about your product and it creates 10 golden cases for you — 7 clean cases and 3 labelled planted failures. Then check the expected answers, replace sample outputs with your chatbot's real answers, and run.</p>
+   <div className="grid2">
+    <label>Product name<input value={gen.productName} onChange={e=>setGen({...gen,productName:e.target.value})} placeholder="e.g. ShopBot, MediCare App, TravelGo"/></label>
+    <label>Domain<select value={gen.domain} onChange={e=>setGen({...gen,domain:e.target.value})}>{DOMAINS.map(d=><option key={d.id} value={d.id}>{d.label}</option>)}</select></label>
+    <label>Website URL <span className="helpinline" title="Optional reference only. For security the website is not fetched — paste key policies in the description so cases use your real rules.">ⓘ</span>
+    <input value={gen.website} onChange={e=>setGen({...gen,website:e.target.value})} placeholder="https://your-product.example (optional)"/></label>
+    <label>Language<select value={gen.language} onChange={e=>setGen({...gen,language:e.target.value})}>{LANGUAGES.map(l=><option key={l.id} value={l.id}>{l.label}</option>)}</select></label>
+   </div>
+   <label>Product description / policy notes<textarea rows={4} value={gen.notes} onChange={e=>setGen({...gen,notes:e.target.value})} placeholder="Paste your key rules in plain words, e.g. Refunds within 30 days. Shipping 4.99 EUR, free over 50 EUR. Support Mon-Sat 9-20, closed Sunday. Never share customer data."/></label>
+   <button className="cta gencta" disabled={genLoading} onClick={generateCases}>{genLoading?"✨ Creating your 10 golden cases…":"✨ Generate golden cases for my product"}</button>
+   {genNote&&<p className="gennote" role="status">{genNote}</p>}
+   <details className="importbox"><summary>JSON format — what each field means</summary>
+    <ul className="fixlist">
+     <li><b>question</b> — what a real customer asks your AI.</li>
+     <li><b>expected</b> — the correct short answer (your ground truth).</li>
+     <li><b>context</b> — the policy/source text the answer must stick to (retrieved context for RAG).</li>
+     <li><b>output</b> — what your model/chatbot actually answered. Paste real answers here before trusting scores. (<b>modelOutput</b> also works on import.)</li>
+     <li><b>planted</b> — true only for deliberate mistakes that test the evaluator; <b>failure</b> names the mistake type.</li>
+    </ul>
+    <pre className="jsonexample">{JSON_EXAMPLE}</pre>
+    <button className="ghost" onClick={async()=>{try{await navigator.clipboard.writeText(JSON_EXAMPLE);setCopied(true);setTimeout(()=>setCopied(false),2000)}catch{setJson(JSON_EXAMPLE);setShowEditor(true)}}}>{copied?"✓ Copied":"Copy JSON example"}</button>
+   </details>
+  </div>
+  <h2 id="cases"><span className="stepnum">2</span> Check the cases <span className="countpill">{cases.length} cases · {planted} planted</span></h2>
   {cases.length===0?<div className="empty"><b>No cases yet.</b><p>Pick an example above, import JSON, or add your first case.</p></div>:
   <p className="note">You can run exactly as-is, or open the editor to change any question, expected answer, context or model output.</p>}
   <button className="ghost" aria-expanded={showEditor} onClick={()=>setShowEditor(!showEditor)}>{showEditor?"Hide case editor":"✏️ Edit / import cases"}</button>
   {showEditor&&<div>
    <details className="importbox"><summary>Import cases as JSON (question, expected, context, output)</summary>
     <textarea rows={5} value={json} onChange={e=>setJson(e.target.value)} placeholder='[{"question":"...","expected":"...","context":"...","output":"..."}]' aria-label="Import cases as JSON"/>
-    <button className="ghost" onClick={()=>{try{const a=JSON.parse(json);if(!Array.isArray(a)||!a.length)throw 0;setCases(a.map((c,i)=>({id:c.id||"C-"+(i+1),...c})));setError("")}catch{setError("JSON not valid. Paste a list like the example and try again.")}}}>Import JSON</button>
+    <button className="ghost" onClick={()=>{try{const a=normalizeCases(JSON.parse(json));if(!a.length)throw 0;setCases(a);setSample("custom");setError("")}catch{setError("JSON not valid. Paste a list like the example (question, expected, context, output) and try again.")}}}>Import JSON</button>
    </details>
    <div className="cases">{cases.map((c,i)=><div className="case" key={i}>
      <div className="casehead"><b>{c.id}</b>{c.planted?<span className="tag red">planted failure: {c.failure}</span>:<span className="tag green">clean case</span>}
