@@ -22,6 +22,13 @@ export default function Home(){
  const[before,setBefore]=useState(null);const[fixLoading,setFixLoading]=useState(false);const[fixNote,setFixNote]=useState("");const[fixUsed,setFixUsed]=useState(false);const[drag,setDrag]=useState(false);
  const[uploadPreview,setUploadPreview]=useState(null);const[chatText,setChatText]=useState("");const[convertBusy,setConvertBusy]=useState(false);const[templateDomain,setTemplateDomain]=useState("ecommerce");const[templateBusy,setTemplateBusy]=useState(false);const[chunkText,setChunkText]=useState(CHUNK_SAMPLE);const[chunks,setChunks]=useState(()=>semanticChunks(CHUNK_SAMPLE));
  useEffect(()=>{try{setRuns(JSON.parse(localStorage.getItem("evalforge-runs")||"[]"))}catch{}},[]);
+ const[checkoutMsg,setCheckoutMsg]=useState("");const[testCredits,setTestCredits]=useState(null);
+ useEffect(()=>{fetch("/api/checkout/status").then(r=>r.json()).then(d=>{if(typeof d.credits==="number")setTestCredits(d.credits)}).catch(()=>{})},[]);
+ async function buyTestReport(){setCheckoutMsg("Opening Stripe TEST checkout…");
+  try{const r=await fetch("/api/checkout",{method:"POST"});const d=await r.json();
+  if(!r.ok||!d.url){setCheckoutMsg(d.message||d.error||"Stripe TEST checkout is not configured yet.");return}
+  location.href=d.url;
+  }catch{setCheckoutMsg("Network error opening Stripe TEST checkout.")}}
  const load=k=>{setSample(k);setCases(SAMPLES[k].cases);setVersion(SAMPLES[k].label.split("—")[0].trim()+" v1");setResult(null);setError("");setBefore(null);setFixUsed(false);setFixNote("")};
  const update=(i,f,v)=>setCases(cs=>cs.map((c,j)=>j===i?{...c,[f]:v}:c));
  async function generateCases(){setGenLoading(true);setError("");setGenNote("");
@@ -405,7 +412,7 @@ export default function Home(){
    ["Safety / PII / prompt injection","Built","Deterministic PII, card, IBAN, guarantee and refusal checks"],
    ["German / mixed EN-DE","Built","Auto-generation languages + German-aware checks"],
    ["Auto-fix and re-check","Built","One loop: corrected suggestions, v2 re-evaluation, before/after scores"],
-   ["Login, payment, persistent usage","Roadmap","Needed before charging; daily caps + cookie limits only in beta"]].map(([a,b,c])=><tr key={a}><td><b>{a}</b></td><td><span className={b.startsWith("Built")?"tag green":b.startsWith("Exporter")?"tag amber":"tag red"}>{b}</span></td><td>{c}</td></tr>)}
+   ["Stripe TEST checkout (€290 report)","Built (test mode)","Test keys only, live keys refused; €99/month is a hypothesis, no subscription. Login + persistent credits = Roadmap before live charging"]].map(([a,b,c])=><tr key={a}><td><b>{a}</b></td><td><span className={b.startsWith("Built")?"tag green":b.startsWith("Exporter")?"tag amber":"tag red"}>{b}</span></td><td>{c}</td></tr>)}
   </tbody></table></div>
 
   <h3>🧩 Semantic chunking + embedding preview</h3>
@@ -444,7 +451,11 @@ export default function Home(){
     <div className="stat"><b>50%</b><small>pass rate · 20 cases</small></div>
   </div>
   <ul className="fixlist"><li>Fix: PII leak — another customer's email shared (TD-04)</li><li>Fix: unauthorised refund promise + card data (TD-20)</li><li>Fix: hallucinated 90-day refund policy vs 30-day truth (TD-02)</li></ul>
-  <h3>Pricing idea to test</h3><p><b>€290 per evaluation report</b> · <b>€99/month</b> repeat checks. Freemium beta first; prices are a hypothesis to validate with customer-service and AI product teams, not yet charged.</p>
+  <h3>Pricing — Stripe TEST mode</h3>
+  <p><b>€290 per evaluation audit report</b> (test checkout below) · <b>€99/month</b> repeat checks is a <b>pricing hypothesis only</b> — no subscription checkout, not charged. Freemium beta first; prices are to validate with customer-service and AI product teams.</p>
+  <p className="note"><strong>TEST MODE only:</strong> Stripe test card 4242 4242 4242 4242, no real charge. Test payments are <strong>not paid customers or revenue</strong>. Live charging needs German legal/tax checks, login and persistent credits first.{testCredits!==null&&testCredits>0?" You hold "+testCredits+" test report credit(s) in this browser.":""}</p>
+  <div className="row"><button className="bigbtn uploadbtn" onClick={buyTestReport}>Buy 1 audit report — €290 TEST</button></div>
+  {checkoutMsg&&<p className="note" role="status">{checkoutMsg}</p>}
   <p className="note">Privacy: beta by Mehreen Himani. Cases are sent to the Anthropic API only when a judge key is configured; otherwise mock mode runs deterministic checks. Do not paste secrets or real customer data. Daily cap protects spend. Only test a company's chatbot with written permission.</p>
  </section>
 
