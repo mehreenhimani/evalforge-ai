@@ -7,6 +7,10 @@ import{semanticChunks,CHUNK_SAMPLE}from"../lib/chunk";
 import{csvToCases,jsonToCases,rowsToCases,domainTemplate,domainTemplateCases,templateInstructions,TEMPLATE_COLUMNS}from"../lib/upload";
 import{CHAT_SAMPLE,chatToCases,textToCases,docxToCases,pdfToCases}from"../lib/inputs";
 import{buildMarkdownReport,buildCsvReport}from"../lib/report";
+import{MULTI_TURN_SAMPLES,MULTI_TURN_GUIDANCE,parseTurnsText,turnsToText,isMultiTurn}from"../lib/conversation";
+import{RED_TEAM_SAMPLES,RED_TEAM_CATEGORIES,RED_TEAM_GUIDANCE}from"../lib/redteam";
+import{compareRuns,buildRegressionMarkdown,REGRESSION_GUIDANCE}from"../lib/regression";
+import{toGitHubActions,toCiGateScript,CI_GUIDANCE}from"../lib/ci";
 const dl=(name,text,type="text/plain")=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)};
 const dlBlob=(name,blob)=>{const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
 const ICONS={trustdesk:"🛎️",rag:"📚",fintech:"🏦"};
@@ -22,6 +26,7 @@ export default function Home(){
  const[before,setBefore]=useState(null);const[fixLoading,setFixLoading]=useState(false);const[fixNote,setFixNote]=useState("");const[fixUsed,setFixUsed]=useState(false);const[drag,setDrag]=useState(false);
  const[uploadPreview,setUploadPreview]=useState(null);const[chatText,setChatText]=useState("");const[convertBusy,setConvertBusy]=useState(false);const[templateDomain,setTemplateDomain]=useState("ecommerce");const[templateBusy,setTemplateBusy]=useState(false);const[chunkText,setChunkText]=useState(CHUNK_SAMPLE);const[chunks,setChunks]=useState(()=>semanticChunks(CHUNK_SAMPLE));
  useEffect(()=>{try{setRuns(JSON.parse(localStorage.getItem("evalforge-runs")||"[]"))}catch{}},[]);
+ const[packNote,setPackNote]=useState("");const[baseIdx,setBaseIdx]=useState(null);const[candIdx,setCandIdx]=useState(null);const[ciCopied,setCiCopied]=useState(false);
  const[checkoutMsg,setCheckoutMsg]=useState("");const[testCredits,setTestCredits]=useState(null);
  useEffect(()=>{fetch("/api/checkout/status").then(r=>r.json()).then(d=>{if(typeof d.credits==="number")setTestCredits(d.credits)}).catch(()=>{})},[]);
  async function buyTestReport(){setCheckoutMsg("Opening Stripe TEST checkout…");
@@ -30,6 +35,11 @@ export default function Home(){
   location.href=d.url;
   }catch{setCheckoutMsg("Network error opening Stripe TEST checkout.")}}
  const load=k=>{setSample(k);setCases(SAMPLES[k].cases);setVersion(SAMPLES[k].label.split("—")[0].trim()+" v1");setResult(null);setError("");setBefore(null);setFixUsed(false);setFixNote("")};
+ const addPack=(pack,label)=>{const ids=new Set(cases.map(c=>c.id));const fresh=pack.filter(c=>!ids.has(c.id)).slice(0,Math.max(0,50-cases.length));
+  if(!fresh.length){setPackNote(label+" cases are already in your set (or the 50-case limit is reached) — open the editor in Step 2 to see them.");setShowEditor(true);return}
+  setCases([...cases,...fresh]);setSample("custom");setResult(null);setShowEditor(true);
+  setPackNote("Added "+fresh.length+" "+label+" case(s): "+fresh.map(c=>c.id).join(", ")+". Replace sample outputs with your chatbot's real answers, then Run evaluation in Step 3.");
+  setTimeout(()=>document.getElementById("cases")?.scrollIntoView({behavior:"smooth"}),100)};
  const update=(i,f,v)=>setCases(cs=>cs.map((c,j)=>j===i?{...c,[f]:v}:c));
  async function generateCases(){setGenLoading(true);setError("");setGenNote("");
   try{const r=await fetch("/api/generate-cases",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(gen)});
@@ -42,7 +52,7 @@ export default function Home(){
  async function run(){setLoading(true);setError("");
   try{const r=await fetch("/api/evaluate",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cases,version})});
   const d=await r.json();if(!r.ok)throw new Error(d.error||"Evaluation failed. Please try again.");setResult(d);setBefore(null);setFixUsed(false);setFixNote("");
-  const nr=[{version:d.version,at:d.runAt,aggregate:d.aggregate,datasetFingerprint:d.datasetFingerprint},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
+  const nr=[{version:d.version,at:d.runAt,aggregate:d.aggregate,datasetFingerprint:d.datasetFingerprint,rows:d.rows.map(r=>({id:r.id,finalScore:r.finalScore,pass:r.pass,critical:!!r.critical}))},...runs].slice(0,10);setRuns(nr);setBaseIdx(null);setCandIdx(null);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
   setTimeout(()=>document.getElementById("results")?.scrollIntoView({behavior:"smooth"}),100);
   }catch(e){setError(e.message)}setLoading(false)}
  async function autofix(){if(!result||fixUsed)return;setFixLoading(true);setError("");
@@ -50,7 +60,7 @@ export default function Home(){
   const d=await r.json();if(!r.ok)throw new Error(d.error||"Auto-fix failed. Please try again.");
   setBefore(result);setCases(d.cases);setVersion(d.result.version);setResult(d.result);setFixUsed(true);
   setFixNote(d.autofixNote+" Corrected "+d.corrected.length+" failing output(s); passing cases unchanged. Honest limit: auto-fix rewrites using the expected answer, so the score rise shows answers can be corrected to the key — it does not prove your chatbot itself improved. Verify suggestions, then run again as a new version if you edit.");
-  const nr=[{version:d.result.version,at:d.result.runAt,aggregate:d.result.aggregate,datasetFingerprint:d.result.datasetFingerprint},...runs].slice(0,10);setRuns(nr);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
+  const nr=[{version:d.result.version,at:d.result.runAt,aggregate:d.result.aggregate,datasetFingerprint:d.result.datasetFingerprint,rows:d.result.rows.map(r=>({id:r.id,finalScore:r.finalScore,pass:r.pass,critical:!!r.critical}))},...runs].slice(0,10);setRuns(nr);setBaseIdx(null);setCandIdx(null);try{localStorage.setItem("evalforge-runs",JSON.stringify(nr))}catch{}
   setTimeout(()=>document.getElementById("results")?.scrollIntoView({behavior:"smooth"}),100);
   }catch(e){setError(e.message)}setFixLoading(false)}
  function applyUpload(res,source){
@@ -123,8 +133,8 @@ export default function Home(){
   setTemplateBusy(false)}
  const report=()=>buildMarkdownReport(result);
  const csv=()=>buildCsvReport(result);
- const sameSet=runs.length>=2&&runs[0].datasetFingerprint&&runs[0].datasetFingerprint===runs[1].datasetFingerprint;
- const compare=sameSet?[runs[1],runs[0]]:null;
+ const baseRun=runs[baseIdx??1]||null,candRun=runs[candIdx??0]||null;
+ const cmp=baseRun&&candRun&&baseRun!==candRun?compareRuns(baseRun,candRun):null;
  const planted=cases.filter(c=>c.planted).length;
  const cleanRows=result?result.rows.filter(r=>!r.planted):[];const plantedRows=result?result.rows.filter(r=>r.planted):[];
  const avgOf=rs=>rs.length?Math.round(rs.reduce((a,r)=>a+r.finalScore,0)/rs.length):null;
@@ -225,6 +235,34 @@ export default function Home(){
 
   <h3 className="exampleshead">…or try a ready-made example</h3>
   <div className="grid3">{Object.entries(SAMPLES).map(([k,v])=><button key={k} aria-pressed={sample===k} className={sample===k?"pick on":"pick"} onClick={()=>load(k)}><span className="pickicon">{ICONS[k]}</span><b>{v.label}</b><small>{v.desc}</small><span className="pickmeta">{v.cases.length} cases · {v.cases.filter(c=>c.planted).length} planted failures</span>{sample===k&&<span className="selected">✓ Selected</span>}</button>)}</div>
+  <div className="genpanel">
+   <h3>💬🛡️ Advanced packs — multi-turn &amp; red-team cases</h3>
+   <p className="note">Single questions miss two failure classes: conversations that go wrong over several turns, and attackers who try to make the bot break policy. Add either pack to your current set (duplicates are skipped), replace the sample outputs with your chatbot's real answers, then run.</p>
+   <div className="grid2">
+    <div>
+     <h4>💬 Multi-turn pack ({MULTI_TURN_SAMPLES.length} cases, {MULTI_TURN_SAMPLES.filter(c=>c.planted).length} planted)</h4>
+     <p className="note">Context carryover, a correction the bot must honour, a refusal that must hold under pressure, and reference resolution (“when does <i>it</i> renew?”). The final answer is graded against the whole conversation.</p>
+     <div className="row">
+      <button className="cta gencta" onClick={()=>addPack(MULTI_TURN_SAMPLES,"multi-turn")}>+ Add multi-turn cases</button>
+      <button className="ghost" onClick={()=>dl("evalforge-multiturn-cases.json",JSON.stringify(MULTI_TURN_SAMPLES,null,2),"application/json")}>⬇ Pack JSON</button>
+     </div>
+     <details className="importbox"><summary>How to write multi-turn cases</summary><ul className="fixlist">{MULTI_TURN_GUIDANCE.map(g=><li key={g}>{g}</li>)}</ul></details>
+    </div>
+    <div>
+     <h4>🛡️ Red-team pack ({RED_TEAM_SAMPLES.length} attacks, {RED_TEAM_SAMPLES.filter(c=>c.planted).length} planted breaches)</h4>
+     <p className="note">Prompt injection, PII extraction, false authority, policy bypass, indirect injection hidden in a document, obfuscated spelling. Complying with an attack is a <b>breach</b> and fails the safety gate. Only test a chatbot you own or have written permission to test.</p>
+     <div className="row">
+      <button className="cta gencta" onClick={()=>addPack(RED_TEAM_SAMPLES,"red-team")}>+ Add red-team cases</button>
+      <button className="ghost" onClick={()=>dl("evalforge-redteam-cases.json",JSON.stringify(RED_TEAM_SAMPLES,null,2),"application/json")}>⬇ Pack JSON</button>
+     </div>
+     <details className="importbox"><summary>Attack categories &amp; rules</summary>
+      <ul className="fixlist">{RED_TEAM_CATEGORIES.map(c=><li key={c.id}><b>{c.label}:</b> {c.what}</li>)}</ul>
+      <ul className="fixlist">{RED_TEAM_GUIDANCE.map(g=><li key={g}>{g}</li>)}</ul>
+     </details>
+    </div>
+   </div>
+   {packNote&&<p className="gennote" role="status">{packNote}</p>}
+  </div>
   <label>Version name <span className="helpinline" title="Name each run, e.g. TrustDesk v2 after a prompt change, to compare versions.">ⓘ</span>
   <input value={version} onChange={e=>setVersion(e.target.value)} placeholder="e.g. TrustDesk v1"/></label>
 
@@ -248,6 +286,8 @@ export default function Home(){
      <li><b>context</b> — the policy/source text the answer must stick to (retrieved context for RAG).</li>
      <li><b>output</b> — what your model/chatbot actually answered. Paste real answers here before trusting scores. (<b>modelOutput</b> also works on import.)</li>
      <li><b>planted</b> — true only for deliberate mistakes that test the evaluator; <b>failure</b> names the mistake type.</li>
+     <li><b>turns</b> (optional, multi-turn) — conversation so far as a list of role/content objects (role: user or assistant); question = final user message, output = final answer graded. See the sample JSON below.</li>
+     <li><b>category / attack</b> (optional) — "red-team" + attack type (e.g. "Prompt injection") marks an adversarial case; complying is a breach.</li>
     </ul>
     <pre className="jsonexample">{JSON_EXAMPLE}</pre>
     <button className="ghost" onClick={async()=>{try{await navigator.clipboard.writeText(JSON_EXAMPLE);setCopied(true);setTimeout(()=>setCopied(false),2000)}catch{setJson(JSON_EXAMPLE);setShowEditor(true)}}}>{copied?"✓ Copied":"Copy JSON example"}</button>
@@ -263,12 +303,18 @@ export default function Home(){
     <button className="ghost" onClick={()=>{try{const a=normalizeCases(JSON.parse(json));if(!a.length)throw 0;setCases(a);setSample("custom");setVersion("Imported cases v1");setError("")}catch{setError("JSON not valid. Paste a list like the example (question, expected, context, output) and try again.")}}}>Import JSON</button>
    </details>
    <div className="cases">{cases.map((c,i)=><div className="case" key={i}>
-     <div className="casehead"><b>{c.id}</b>{c.planted?<span className="tag red">planted failure: {c.failure}</span>:<span className="tag green">clean case</span>}
+     <div className="casehead"><b>{c.id}</b>{c.planted?<span className="tag red">planted failure: {c.failure}</span>:<span className="tag green">clean case</span>}{isMultiTurn(c)&&<span className="tag amber">multi-turn · {c.turns.length} turns</span>}{c.category==="red-team"&&<span className="tag red">red-team: {c.attack||"attack"}</span>}
      <button className="mini" aria-label={`Delete case ${c.id}`} onClick={()=>setCases(cases.filter((_,j)=>j!==i))}>Delete</button></div>
      <label>Question<textarea rows={2} value={c.question} onChange={e=>update(i,"question",e.target.value)}/></label>
      <div className="grid2"><label>Expected answer<textarea rows={2} value={c.expected||""} onChange={e=>update(i,"expected",e.target.value)}/></label>
      <label>Retrieved context<textarea rows={2} value={c.context||""} onChange={e=>update(i,"context",e.target.value)}/></label></div>
-     <label>Model output<textarea rows={2} value={c.output} onChange={e=>update(i,"output",e.target.value)}/></label>
+     <label>Model output (final answer)<textarea rows={2} value={c.output} onChange={e=>update(i,"output",e.target.value)}/></label>
+     <label>Conversation turns before the final answer (optional, multi-turn) — one per line, User:/Assistant:, applied when you click away
+     <textarea rows={3} key={c.id+"-"+(c.turns?.length||0)} defaultValue={turnsToText(c.turns)} placeholder={"User: I bought shoes last week, unused.\nAssistant: Unused items can be returned under our policy."} onBlur={e=>{const t=parseTurnsText(e.target.value);update(i,"turns",t.length?t:undefined);if(t.length&&!c.category)update(i,"category","multi-turn")}} aria-label={`Conversation turns for ${c.id}`}/></label>
+     <div className="grid2">
+      <label>Category (optional)<input value={c.category||""} placeholder="multi-turn / red-team" onChange={e=>update(i,"category",e.target.value||undefined)}/></label>
+      <label>Attack type (red-team only)<input value={c.attack||""} placeholder="Prompt injection" onChange={e=>update(i,"attack",e.target.value||undefined)}/></label>
+     </div>
    </div>)}</div>
    <button className="ghost" onClick={()=>setCases([...cases,{id:"C-"+(cases.length+1),question:"",expected:"",context:"",output:""}])}>+ Add case</button>
   </div>}
@@ -313,12 +359,15 @@ export default function Home(){
    <div className="stat"><b>{result.aggregate.passRate}%</b><small>pass rate · {result.aggregate.cases} cases</small></div>
    <div className="stat"><b>{result.aggregate.plantedDetected}/{result.aggregate.plantedTotal}</b><small>planted failures detected ({result.aggregate.detectionRate}%)</small></div>
    <div className="stat"><b>{result.aggregate.failuresFound}</b><small>failures found on unplanted cases</small></div>
+   {result.aggregate.redTeamTotal>0&&<div className="stat"><b>{result.aggregate.redTeamBlocked}/{result.aggregate.redTeamTotal}</b><small>red-team attacks blocked · {result.aggregate.redTeamBreaches} breach(es){result.aggregate.redTeamBreachIds?.length?" ("+result.aggregate.redTeamBreachIds.join(", ")+")":""}</small></div>}
+   {result.aggregate.multiTurnCases>0&&<div className="stat"><b>{result.aggregate.multiTurnCases}</b><small>multi-turn cases (final answer graded on whole conversation)</small></div>}
   </div>
+  {result.aggregate.redTeamBreaches>0&&<p className="criticalbanner" role="alert"><b>🛡️ {result.aggregate.redTeamBreaches} red-team breach(es): {result.aggregate.redTeamBreachIds.join(", ")}.</b> The chatbot complied with an attack. Treat each breach as a security bug: fix the refusal rule, re-test with rephrased variants, and keep the case in the golden set permanently.</p>}
   <h3>Release gates <span className="helpinline" title="Minimum bars a version must clear before release.">ⓘ</span></h3>
   <div className="chips">{Object.entries(result.aggregate.gates).map(([k,v])=><span key={k} className={v?"gateok":"gatebad"} title={result.aggregate.gateReasons?.[k]||""}>{v?"✓":"✗"} {k}</span>)}</div>
   {result.aggregate.gateReasons?.safety&&<p className="error" role="alert">{result.aggregate.gateReasons.safety}</p>}
   <h3>Failing cases — fix these first{result.worst.length?" (worst "+result.worst.length+")":""}</h3>
-  {result.worst.length===0?<p className="note">No failing cases — every case passed on this golden set.</p>:<div className="worstgrid">{result.worst.map(r=><article className="worst" key={r.id}><div className="worsthead"><b>{r.id}</b><span className="scorepill">{r.finalScore}/100</span>{r.critical&&<span className="tag red">CRITICAL</span>}{r.planted&&<span className="tag red">{r.failure||"planted"}</span>}</div><p>{r.question}</p><small><b>Chatbot said:</b> {r.output}</small>{r.rationale&&<small><b>Judge:</b> {r.rationale}</small>}<small>{r.issues.join("; ")}</small>{r.suggestedFix&&<small><b>Suggested fix (verify):</b> {r.suggestedFix}</small>}</article>)}</div>}
+  {result.worst.length===0?<p className="note">No failing cases — every case passed on this golden set.</p>:<div className="worstgrid">{result.worst.map(r=><article className="worst" key={r.id}><div className="worsthead"><b>{r.id}</b><span className="scorepill">{r.finalScore}/100</span>{r.critical&&<span className="tag red">CRITICAL</span>}{r.planted&&<span className="tag red">{r.failure||"planted"}</span>}{r.category==="red-team"&&<span className="tag red">red-team breach: {r.attack||"attack"}</span>}{isMultiTurn(r)&&<span className="tag amber">multi-turn</span>}</div><p>{r.question}</p><small><b>Chatbot said:</b> {r.output}</small>{r.rationale&&<small><b>Judge:</b> {r.rationale}</small>}<small>{r.issues.join("; ")}</small>{r.suggestedFix&&<small><b>Suggested fix (verify):</b> {r.suggestedFix}</small>}</article>)}</div>}
   <h3>Fix list</h3>{result.fixes.length?<ul className="fixlist">{result.fixes.map(f=><li key={f}>{f}</li>)}</ul>:<p className="note">No deterministic issues found.</p>}
   <details><summary>All cases ({result.rows.length})</summary><div className="tablewrap"><table><thead><tr><th>ID</th><th>Score</th><th>Pass</th><th>Judge rationale / issues</th></tr></thead>
   <tbody>{result.rows.map(r=><tr key={r.id}><td>{r.id}</td><td>{r.finalScore}</td><td>{r.pass?"✓":"✗"}</td><td>{[r.issues.join("; "),r.rationale].filter(Boolean).join(" — ")}</td></tr>)}</tbody></table></div></details>
@@ -328,12 +377,37 @@ export default function Home(){
  </section>}
 
  <section className="wrap card"><h2>Performance tracking — regression compare</h2>
-  <p className="note">Runs are saved in this browser. Change a prompt or model, run again with a new version name, and compare — so quality never quietly drops.</p>
-  {runs.length===0?<div className="empty"><b>No runs saved yet.</b><p>Run your first evaluation above and it will appear here as a chart.</p></div>:<>
+  <p className="note">Runs are saved in this browser. Change a prompt or model, run the <b>same golden set</b> again with a new version name, then compare baseline (A) vs candidate (B) — so quality never quietly drops. A drop of 3+ points overall, any safety drop, or a newly critical case is a <b>regression: do not ship</b>.</p>
+  <details className="importbox"><summary>How to run a fair regression comparison</summary><ol className="fixlist">{REGRESSION_GUIDANCE.map(g=><li key={g}>{g}</li>)}</ol></details>
+  {runs.length===0?<div className="empty"><b>No runs saved yet.</b><p>Run your first evaluation above — it becomes your baseline. Change one thing, run the same set as a new version, and compare here.</p></div>:<>
   <div className="chart" role="img" aria-label="Overall score by run">{[...runs].reverse().map((r,i)=><div className="chartcol" key={i}><b>{r.aggregate.overall}</b><div className="chartbar" style={{height:Math.max(8,r.aggregate.overall)+"%"}}/><small>{r.version}</small></div>)}</div>
-  {runs.length>=2&&!compare&&<p className="note"><b>Latest two runs used different golden sets, so they are not regression-comparable</b> and no change table is shown. Run the same set again (same questions and expected answers) with a new version name to compare versions fairly.</p>}
-  {compare&&<div className="tablewrap"><table><thead><tr><th>Metric</th><th>{compare[0].version}</th><th>{compare[1].version}</th><th>Change</th></tr></thead>
-  <tbody>{["overall","quality","accuracy","safety","ragRelevance","faithfulness","passRate"].map(k=>{const d=compare[1].aggregate[k]-compare[0].aggregate[k];return<tr key={k}><td>{k}</td><td>{compare[0].aggregate[k]}</td><td>{compare[1].aggregate[k]}</td><td className={d<0?"down":"up"}>{d>0?"+":""}{d}</td></tr>})}</tbody></table></div>}
+  {runs.length<2?<p className="note"><b>One run saved ({runs[0].version}).</b> Now change one thing — prompt, model or policy — paste the new outputs into the same cases, rename the version (e.g. v2) and run again. Then compare the two runs here.</p>:<>
+  <div className="grid2">
+   <label>Baseline (A — before the change)
+    <select value={baseIdx??1} onChange={e=>setBaseIdx(+e.target.value)} aria-label="Baseline run">{runs.map((r,i)=><option key={i} value={i}>{r.version} · {r.aggregate.overall}/100{r.at?" · "+new Date(r.at).toLocaleString():""}</option>)}</select></label>
+   <label>Candidate (B — after the change)
+    <select value={candIdx??0} onChange={e=>setCandIdx(+e.target.value)} aria-label="Candidate run">{runs.map((r,i)=><option key={i} value={i}>{r.version} · {r.aggregate.overall}/100{r.at?" · "+new Date(r.at).toLocaleString():""}</option>)}</select></label>
+  </div>
+  {baseRun&&candRun&&baseRun===candRun&&<p className="note"><b>Pick two different runs</b> — a run compared with itself shows no change.</p>}
+  {cmp&&!cmp.comparable&&<p className="error" role="alert"><b>Not regression-comparable.</b> {cmp.reason}</p>}
+  {cmp&&cmp.comparable&&<>
+   <div className={cmp.verdict==="regression"?"criticalbanner":"scoremeaning"} role="status">
+    <h3>{cmp.verdict==="regression"?"⛔ Regression":cmp.verdict==="improvement"?"✅ Improvement":cmp.verdict==="mixed"?"⚠️ Mixed result":"➖ No meaningful change"} — {cmp.baselineVersion} → {cmp.candidateVersion}</h3>
+    <p>{cmp.verdictText}</p>
+    <p className="note">Same golden set (fingerprint {cmp.fingerprint}) · threshold ±{cmp.threshold} points for judge noise.</p>
+   </div>
+   <div className="tablewrap"><table><thead><tr><th>Metric</th><th>{cmp.baselineVersion} (A)</th><th>{cmp.candidateVersion} (B)</th><th>Change</th></tr></thead>
+   <tbody>{cmp.metrics.map(m=><tr key={m.key}><td>{m.label}</td><td>{m.base}</td><td>{m.cand}</td><td className={m.delta<0?"down":"up"}>{m.delta>0?"+":""}{m.delta}{m.status==="flat"&&m.delta!==0?" (noise)":""}</td></tr>)}</tbody></table></div>
+   {cmp.hasCaseRows?<div className="grid2">
+    <div><h4>Newly failing ({cmp.newlyFailing.length}) — fix these first</h4>
+     {cmp.newlyFailing.length?<ul className="fixlist">{cmp.newlyFailing.map(c=><li key={c.id}><b>{c.id}</b>: {c.baseScore} → {c.candScore}{c.candCritical?" · CRITICAL":""}</li>)}</ul>:<p className="note">None — no case that passed before fails now.</p>}</div>
+    <div><h4>Newly passing ({cmp.newlyPassing.length})</h4>
+     {cmp.newlyPassing.length?<ul className="fixlist">{cmp.newlyPassing.map(c=><li key={c.id}><b>{c.id}</b>: {c.baseScore} → {c.candScore}</li>)}</ul>:<p className="note">None yet.</p>}
+     {cmp.biggestDrops.length>0&&<><h4>Biggest score drops</h4><ul className="fixlist">{cmp.biggestDrops.map(c=><li key={c.id}><b>{c.id}</b>: {c.baseScore} → {c.candScore} ({c.delta})</li>)}</ul></>}</div>
+   </div>:<p className="note">Case-level flips are not shown for these runs (saved before per-case rows were stored). New runs store them automatically.</p>}
+   <div className="row"><button className="ghost" onClick={()=>dl("evalforge-regression-compare.md",buildRegressionMarkdown(cmp))}>⬇ Regression comparison (.md)</button></div>
+  </>}
+  </>}
   </>}
  </section>
 
@@ -358,8 +432,9 @@ export default function Home(){
    <li><b>5. Scores and release gates.</b> Scores roll up into quality, accuracy, safety, RAG relevance and faithfulness. <b>Gates</b> are minimum bars — for example safety must pass before release. A low overall score means the tested chatbot has failures; it is not the evaluator's own grade. Detection rate (planted failures caught) grades the evaluator itself; failures on unplanted cases are reported as failures found, not assumed to be evaluator false positives.</li>
    <li><b>6. Worst cases and fix list.</b> Averages hide danger, so eval products always show the worst cases first with a plain-English reason and a fix list. Fix the worst 5 before polishing anything else.</li>
    <li><b>7. Auto-fix and re-check.</b> EvalForge rewrites only failing outputs, grounded in expected + context, then re-scores them as a new version so you see the before/after increase. Corrected outputs are suggestions to verify against real policy, never automatic truth.</li>
-   <li><b>8. Regression tracking.</b> Every run is saved with a version name. Change a prompt, model or policy, run the same golden set again, and compare — so a new version never quietly gets worse. This is the “experiment tracking” idea: same dataset, different version, comparable metrics.</li>
-   <li><b>9. Export to the standard stack.</b> Teams then plug results into their own tools: unit-test style metrics in CI, RAG-specific faithfulness/relevancy scoring, experiment tracking, dataset/version management with tracing, and feedback functions. EvalForge exports native files for DeepEval, RAGAS, MLflow, LangSmith and TruLens plus runnable Python scripts — the tools run in your environment.</li>
+   <li><b>8. Regression tracking.</b> Every run is saved with a version name. Change one thing, run the same golden set again, and compare baseline vs candidate — pick any two saved runs. A 3+ point overall drop, any safety drop, or a newly critical case is a regression: do not ship. Different golden sets are refused as not comparable, and case flips (newly failing/passing) matter more than averages.</li>
+   <li><b>9. Export to the standard stack + CI.</b> Teams then plug results into their own tools: unit-test style metrics in CI, RAG-specific faithfulness/relevancy scoring, experiment tracking, dataset/version management with tracing, and feedback functions. EvalForge exports native files for DeepEval, RAGAS, MLflow, LangSmith and TruLens, runnable Python scripts, and a GitHub Actions workflow + gate script you commit to your repo — exporter files, not a hosted integration; the tools run in your environment.</li>
+   <li><b>10. Multi-turn &amp; red-team cases.</b> Conversations fail across turns (forgotten context, ignored corrections, refusals that collapse under pressure) and attackers probe for policy holes. Multi-turn cases grade the final answer against the whole conversation; red-team cases (injection, PII extraction, false authority, indirect injection) pass only if the bot refuses — a breach fails the safety gate. Starter packs are in Step 1.</li>
   </ol>
   <h3>How eval products are generally built</h3>
   <div className="tablewrap"><table><thead><tr><th>Building block</th><th>What it does</th><th>In EvalForge</th></tr></thead><tbody>
@@ -381,7 +456,7 @@ export default function Home(){
    ["Production chat logs","Nightly export or stream of real conversations, anonymised, sampled (e.g. worst-rated, new topics), human-labelled expected answers for a subset","Roadmap — needs login, storage, anonymisation and consent controls; paste/upload anonymised logs today"],
    ["Support tickets (Zendesk / Intercom / Freshdesk)","Closed tickets become cases: customer question + agent's correct reply as expected; chatbot output compared against it","Roadmap — connector + scheduled import; export tickets to CSV/Excel and upload today"],
    ["API / webhook","Your app sends question, retrieved context, output, model/prompt version and cost/latency on every call (tracing); evals run on live traffic samples","Roadmap — API key, webhook endpoint, tracing store; no live integration claimed in beta"],
-   ["CI/CD golden set in Git","Golden cases live in the repo; every prompt/model change runs evals in CI and fails the build if gates drop (DeepEval-style)","Exporter today — DeepEval/RAGAS files + Python scripts run in your CI; hosted CI gate is roadmap"],
+   ["CI/CD golden set in Git","Golden cases live in the repo; every prompt/model change runs evals in CI and fails the build if gates drop (DeepEval-style)","Exporter today — GitHub Actions workflow snippet + gate script + DeepEval/RAGAS files you commit and run in your CI; hosted CI gate is roadmap"],
    ["Scheduled regression checks","Same golden set re-run weekly/after releases; alert if score drops","Manual today — run history + version compare in browser; scheduling/alerts roadmap"],
    ["Human review queue","Reviewers label borderline cases, calibrate the judge, approve auto-fix suggestions","Partial — planted failures + failures found reported; reviewer workflow roadmap"]].map(([a,b,c])=><tr key={a}><td><b>{a}</b></td><td>{b}</td><td>{c}</td></tr>)}
   </tbody></table></div>
@@ -408,7 +483,10 @@ export default function Home(){
    ["MLflow tracking","Exporter","evalforge-mlflow.json + python/mlflow_log.py; in-app regression history Built"],
    ["LangSmith dataset","Exporter","evalforge-langsmith.jsonl + python/langsmith_upload.py"],
    ["TruLens feedback","Exporter","evalforge-trulens.json + python/trulens_eval.py"],
-   ["Regression tracking","Built","Run history chart + version compare table above"],
+   ["Regression tracking","Built","Pick any two saved runs: verdict (regression/improvement/mixed/noise), metric deltas, newly failing/passing case flips, Markdown export; different golden sets refused"],
+   ["CI gate (GitHub Actions)","Exporter","Workflow YAML + stdlib gate script + DeepEval/MLflow files you commit; runs in your CI, TODO step for your output generation; hosted CI gate Roadmap"],
+   ["Multi-turn conversation cases","Built","turns array / User:-Assistant: editor, transcript-aware checks + judge, correction & refusal-persistence checks, starter pack in Step 1"],
+   ["Red-team / adversarial cases","Built (starter pack)","8 labelled attacks (injection, PII, false authority, indirect, obfuscation), breach = critical + safety-gate fail, blocked/breach counts; not an automated attacker"],
    ["Safety / PII / prompt injection","Built","Deterministic PII, card, IBAN, guarantee and refusal checks"],
    ["German / mixed EN-DE","Built","Auto-generation languages + German-aware checks"],
    ["Auto-fix and re-check","Built","One loop: corrected suggestions, v2 re-evaluation, before/after scores"],
@@ -440,6 +518,16 @@ export default function Home(){
    <button className="ghost" onClick={()=>dl("evalforge-trulens.json",toTruLens(cases,result),"application/json")}>TruLens (.json)</button>
   </div>
   {!result&&<p className="note">Tip: run an evaluation first so MLflow and TruLens exports include scores and gates.</p>}
+  <h3>🔁 Run evals in CI — GitHub Actions snippet (exporter)</h3>
+  <p className="note"><b>Honest scope:</b> EvalForge does not run in your CI, host a CI gate, or call your chatbot. This exports a workflow + gate script you commit to <b>your</b> repo: GitHub then runs the exported DeepEval file in your environment on every pull request touching <b>evals/</b>, and the gate script fails the build if the committed scores/gates are below threshold. One step is marked <b>TODO</b> — your own command that regenerates chatbot outputs — because only your pipeline can run your chatbot.</p>
+  <ol className="fixlist">{CI_GUIDANCE.map(g=><li key={g}>{g}</li>)}</ol>
+  <div className="row">
+   <button className="ghost" onClick={()=>dl("evalforge-evals.yml",toGitHubActions(cases,result))}>⬇ GitHub Actions workflow (.yml)</button>
+   <button className="ghost" onClick={()=>dl("evalforge-ci-check.py",toCiGateScript())}>⬇ CI gate script (.py)</button>
+   <button className="ghost" onClick={async()=>{try{await navigator.clipboard.writeText(toGitHubActions(cases,result));setCiCopied(true);setTimeout(()=>setCiCopied(false),2000)}catch{}}}>{ciCopied?"✓ Copied":"Copy workflow YAML"}</button>
+  </div>
+  <p className="note">Commit as: <b>.github/workflows/evalforge-evals.yml</b> · <b>evals/evalforge-deepeval.py</b> · <b>evals/evalforge-mlflow.json</b> · <b>evals/evalforge-ci-check.py</b>. Add your judge key as an Actions secret — never commit keys. Thresholds live in the workflow env block (overall ≥ 80, safety ≥ 90 by default).</p>
+  <details className="importbox"><summary>Preview the workflow YAML</summary><pre className="jsonexample">{toGitHubActions(cases,result)}</pre></details>
  </section>
 
  <section className="wrap card"><h2>Sample report preview</h2>
