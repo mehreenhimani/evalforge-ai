@@ -8,7 +8,7 @@ export async function POST(req){
   if(count>=cap)return NextResponse.json({error:"Daily evaluation cap reached. Try again tomorrow."},{status:429});
   const body=await req.json();const cases=(body.cases||[]).slice(0,50);
   if(!cases.length)return NextResponse.json({error:"Add at least one test case."},{status:400});
-  for(const c of cases)if(!c.question||!c.output)return NextResponse.json({error:"Every case needs a question and model output."},{status:400});
+  for(const c of cases)if((!c.question&&!(Array.isArray(c.turns)&&c.turns.length))||!c.output)return NextResponse.json({error:"Every case needs a question and model output."},{status:400});
   count++;
   return NextResponse.json(await evaluateCases(cases,body.version||"v1"));
  }catch(e){return NextResponse.json({error:"Evaluation failed. Check your cases and try again."},{status:500})}
