@@ -66,8 +66,8 @@ permission. Before live charging in Germany: login, persistent credits,
 Impressum/privacy/terms, tax/business check, then live Stripe.
 
 ## Truthful CV line
-"Built EvalForge AI, a live-ready AI evaluation pipeline (golden sets, deterministic checks + LLM-as-a-judge, RAG faithfulness and safety gates, regression tracking, exports for DeepEval, RAGAS, MLflow, LangSmith and TruLens with runnable Python scripts) that detected 10/10 planted chatbot failures with 0 failures on clean cases in mock-mode testing."
-Update "live-ready" to "live" and add judge results only after deployment and a real judge run.
+"Built EvalForge AI, a live AI evaluation pipeline (https://evalforge-ai-xi.vercel.app, public beta, pre-revenue, Stripe test mode only) (golden sets, deterministic checks + LLM-as-a-judge, RAG faithfulness and safety gates, regression tracking, exports for DeepEval, RAGAS, MLflow, LangSmith and TruLens with runnable Python scripts) that detected 10/10 planted chatbot failures with 0 failures on clean cases in mock-mode testing."
+Add judge results only after a real judge run; scores measure the tested chatbot, not EvalForge.
 
 ## Create cases from my product (auto golden-case generation)
 Users do not need to know JSON. In **Step 1 → ✨ Create cases from my product**
